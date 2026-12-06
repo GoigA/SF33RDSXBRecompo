@@ -6,6 +6,9 @@
 #include "iso/xbe.h"
 #include "iso/xdvdfs.h"
 
+/* Declared here so xdvdfs.h stays unchanged for existing callers. */
+void sf_xdvdfs_set_progress(SfXdvdfs *img, void (*progress)(const char *label, void *user), void *user);
+
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -55,26 +58,42 @@ static void add_note(SfExtractResult *result, const char *msg)
 static int mkdir_parent(const char *file, char *err, size_t err_n)
 {
     char dir[4096];
-    char *slash;
-    if (strlen(file) >= sizeof dir) {
+    char *slash = NULL;
+    size_t n = strlen(file);
+    size_t i;
+    if (n >= sizeof dir) {
         sf_set_err(err, err_n, "path is too long");
         return -1;
     }
-    memcpy(dir, file, strlen(file) + 1);
-    slash = strrchr(dir, '/');
-    if (!slash || slash == dir) {
+    memcpy(dir, file, n + 1);
+    for (i = n; i > 0; i--) {
+        if (dir[i - 1] == '/' || dir[i - 1] == '\\') {
+            slash = dir + i - 1;
+            break;
+        }
+    }
+    if (!slash || slash == dir ||
+        (isalpha((unsigned char)dir[0]) && dir[1] == ':' && slash == dir + 2)) {
         return 0;
     }
     *slash = 0;
     return sf_mkdir_p(dir, err, err_n);
 }
 
-static int copy_stream(const char *src, const char *dest, char *err, size_t err_n)
+static int copy_stream(const char *src, const char *dest, SfExtractProgress progress, void *user,
+                       const char *label, char *err, size_t err_n)
 {
+    const uint64_t step = 16ull << 20;
     FILE *in;
     FILE *out;
     uint8_t buf[65536];
     size_t n;
+    int64_t fsz;
+    uint64_t total;
+    uint64_t copied = 0;
+    uint64_t next_report = step;
+    unsigned long long total_mb;
+    const char *base = label;
     if (mkdir_parent(dest, err, err_n) != 0) {
         return -1;
     }
@@ -90,12 +109,41 @@ static int copy_stream(const char *src, const char *dest, char *err, size_t err_
         sf_set_err(err, err_n, "cannot copy %s", dest);
         return -1;
     }
+    if (base) {
+        const char *slash = strrchr(base, '/');
+        const char *bslash = strrchr(base, '\\');
+        if (bslash && (!slash || bslash > slash)) {
+            slash = bslash;
+        }
+        if (slash) {
+            base = slash + 1;
+        }
+    }
+    fsz = sf_file_size(fileno(in));
+    total = fsz > 0 ? (uint64_t)fsz : 0;
+    total_mb = (unsigned long long)((total + (1ull << 19)) >> 20);
+    if (total_mb == 0) {
+        total_mb = 1;
+    }
     while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
         if (fwrite(buf, 1, n, out) != n) {
             fclose(in);
             fclose(out);
             sf_set_err(err, err_n, "failed while writing %s", dest);
             return -1;
+        }
+        copied += (uint64_t)n;
+        if (progress && base && total > step && copied >= next_report && copied < total) {
+            char msg[320];
+            unsigned long long done_mb = (unsigned long long)(copied >> 20);
+            if (done_mb > total_mb) {
+                done_mb = total_mb;
+            }
+            snprintf(msg, sizeof msg, "%.255s (%llu / %llu MB)", base, done_mb, total_mb);
+            progress(msg, user);
+            while (next_report <= copied) {
+                next_report += step;
+            }
         }
     }
     if (ferror(in)) {
@@ -503,7 +551,8 @@ static int copy_tree(const char *src_dir, const char *rel, const char *dest_root
         if (shaders && !ends_ci(de->d_name, ".xvu") && !ends_ci(de->d_name, ".xpu")) {
             continue;
         }
-        if (sf_join(dest, sizeof dest, dest_root, child_rel) != 0 || copy_stream(child_full, dest, err, err_n) != 0) {
+        if (sf_join(dest, sizeof dest, dest_root, child_rel) != 0 ||
+            copy_stream(child_full, dest, progress, user, child_rel, err, err_n) != 0) {
             closedir(d);
             return -1;
         }
@@ -602,7 +651,8 @@ static int import_files_from_dir(const char *root, const char *install, const ch
         sf_set_err(result->error, sizeof result->error, "The Xbox data has no XB_HostPC/SF33RDXB.AFS.");
         return -1;
     }
-    if (sf_join(dest, sizeof dest, install, "data/afs/SF33RDXB.AFS") != 0 || copy_stream(src, dest, result->error, sizeof result->error) != 0) {
+    if (sf_join(dest, sizeof dest, install, "data/afs/SF33RDXB.AFS") != 0 ||
+        copy_stream(src, dest, progress, user, "SF33RDXB.AFS", result->error, sizeof result->error) != 0) {
         unlink(dest);
         return -1;
     }
@@ -611,7 +661,8 @@ static int import_files_from_dir(const char *root, const char *install, const ch
         progress("XB_HostPC/SF33RDXB.AFS", user);
     }
     if (ci_resolve(root, "XB_HostPC/ST3_3_OP.aix", src, sizeof src) == 0) {
-        if (sf_join(dest, sizeof dest, install, "data/audio/ST3_3_OP.aix") != 0 || copy_stream(src, dest, result->error, sizeof result->error) != 0) {
+        if (sf_join(dest, sizeof dest, install, "data/audio/ST3_3_OP.aix") != 0 ||
+            copy_stream(src, dest, progress, user, "ST3_3_OP.aix", result->error, sizeof result->error) != 0) {
             return -1;
         }
         result->files++;
@@ -620,7 +671,8 @@ static int import_files_from_dir(const char *root, const char *install, const ch
         }
     }
     if (ci_resolve(root, "sf33rd.xbe", src, sizeof src) == 0) {
-        if (sf_join(dest, sizeof dest, install, XBE_TMP) != 0 || mkdir_parent(dest, result->error, sizeof result->error) != 0 || copy_stream(src, dest, result->error, sizeof result->error) != 0) {
+        if (sf_join(dest, sizeof dest, install, XBE_TMP) != 0 || mkdir_parent(dest, result->error, sizeof result->error) != 0 ||
+            copy_stream(src, dest, progress, user, "sf33rd.xbe", result->error, sizeof result->error) != 0) {
             return -1;
         }
     }
@@ -710,6 +762,7 @@ static int import_iso(const char *source, const char *install, const char *tool,
     if (!img) {
         return -1;
     }
+    sf_xdvdfs_set_progress(img, progress, user);
     rc = sf_xdvdfs_find(img, "XB_HostPC/SF33RDXB.AFS", &ent, result->error, sizeof result->error);
     if (rc != 0) {
         sf_xdvdfs_close(img);

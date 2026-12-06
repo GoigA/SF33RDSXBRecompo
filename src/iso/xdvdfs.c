@@ -25,6 +25,8 @@ struct SfXdvdfs {
     uint64_t file_size;
     uint32_t root_sector;
     uint32_t root_size;
+    void (*progress)(const char *label, void *user);
+    void *progress_user;
 };
 
 static uint16_t ru16(const uint8_t *p)
@@ -42,7 +44,11 @@ static int read_at(int fd, uint64_t off, void *dst, size_t n)
     uint8_t *p = dst;
     size_t got = 0;
     while (got < n) {
-        ssize_t r = pread(fd, p + got, n - got, (off_t)off + (off_t)got);
+        int64_t r;
+        if ((uint64_t)got > UINT64_MAX - off) {
+            return -1;
+        }
+        r = sf_pread64(fd, p + got, n - got, off + (uint64_t)got);
         if (r < 0 && errno == EINTR) {
             continue;
         }
@@ -177,7 +183,7 @@ SfXdvdfs *sf_xdvdfs_open(const char *path, char *err, size_t err_n)
     uint64_t buf_off;
     size_t have;
     int fd;
-    off_t end;
+    int64_t end;
     const size_t cap = (1u << 20) + (MAGIC_LEN - 1);
 
     fd = sf_open_source(path);
@@ -185,7 +191,7 @@ SfXdvdfs *sf_xdvdfs_open(const char *path, char *err, size_t err_n)
         sf_set_err(err, err_n, "cannot open %s", path);
         return NULL;
     }
-    end = lseek(fd, 0, SEEK_END);
+    end = sf_file_size(fd);
     if (end < 0) {
         close(fd);
         sf_set_err(err, err_n, "cannot size the disc image");
@@ -398,10 +404,24 @@ int sf_xdvdfs_find(SfXdvdfs *img, const char *path, SfXdvdfsEnt *out, char *err,
     return 1;
 }
 
+void sf_xdvdfs_set_progress(SfXdvdfs *img, void (*progress)(const char *label, void *user), void *user)
+{
+    if (!img) {
+        return;
+    }
+    img->progress = progress;
+    img->progress_user = user;
+}
+
 int sf_xdvdfs_save(SfXdvdfs *img, const SfXdvdfsEnt *ent, const char *dest, char *err, size_t err_n)
 {
+    const uint64_t step = 16ull << 20;
     uint64_t off;
     uint32_t left;
+    uint64_t copied = 0;
+    uint64_t next_report = step;
+    uint64_t total;
+    unsigned long long total_mb;
     uint8_t buf[65536];
     FILE *out;
 
@@ -424,6 +444,11 @@ int sf_xdvdfs_save(SfXdvdfs *img, const SfXdvdfsEnt *ent, const char *dest, char
         return -1;
     }
     left = ent->size;
+    total = ent->size;
+    total_mb = (unsigned long long)((total + (1ull << 19)) >> 20);
+    if (total_mb == 0) {
+        total_mb = 1;
+    }
     while (left > 0) {
         size_t chunk = left > sizeof buf ? sizeof buf : left;
         if (read_at(img->fd, off, buf, chunk) != 0 || fwrite(buf, 1, chunk, out) != chunk) {
@@ -433,6 +458,19 @@ int sf_xdvdfs_save(SfXdvdfs *img, const SfXdvdfsEnt *ent, const char *dest, char
         }
         off += chunk;
         left -= (uint32_t)chunk;
+        copied += chunk;
+        if (img->progress && total > step && copied >= next_report && left > 0) {
+            char label[320];
+            unsigned long long done_mb = (unsigned long long)(copied >> 20);
+            if (done_mb > total_mb) {
+                done_mb = total_mb;
+            }
+            snprintf(label, sizeof label, "%s (%llu / %llu MB)", ent->name, done_mb, total_mb);
+            img->progress(label, img->progress_user);
+            while (next_report <= copied) {
+                next_report += step;
+            }
+        }
     }
     if (fclose(out) != 0) {
         sf_set_err(err, err_n, "failed to finish %s", dest);

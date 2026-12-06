@@ -3,6 +3,7 @@
 
 #include "common.h"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -16,10 +17,21 @@
 #include <archive_entry.h>
 #endif
 
+static int is_sep(char c)
+{
+    return c == '/' || c == '\\';
+}
+
+static int is_drive_prefix(const char *p)
+{
+    return isalpha((unsigned char)p[0]) && p[1] == ':';
+}
+
 int sf_mkdir_p(const char *path, char *err, size_t err_n)
 {
     char buf[4096];
     size_t len;
+    size_t start = 1;
     size_t i;
     if (!path || !path[0]) {
         sf_set_err(err, err_n, "missing directory");
@@ -31,16 +43,34 @@ int sf_mkdir_p(const char *path, char *err, size_t err_n)
         return -1;
     }
     memcpy(buf, path, len + 1);
-    for (i = 1; i < len; i++) {
-        if (buf[i] != '/') {
+    while (len > 1 && is_sep(buf[len - 1])) {
+        if (len == 3 && is_drive_prefix(buf)) {
+            break;
+        }
+        buf[--len] = 0;
+    }
+    if (is_drive_prefix(buf)) {
+        if (len == 2 || (len == 3 && is_sep(buf[2]))) {
+            return 0;
+        }
+        start = is_sep(buf[2]) ? 3 : 2;
+    } else if (len == 1 && is_sep(buf[0])) {
+        return 0;
+    } else if (buf[0] == '\\' && buf[1] == '\\') {
+        start = 2;
+    }
+    for (i = start; i < len; i++) {
+        char sep;
+        if (!is_sep(buf[i]) || (i > start && is_sep(buf[i - 1]))) {
             continue;
         }
+        sep = buf[i];
         buf[i] = 0;
         if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
             sf_set_err(err, err_n, "cannot create %s", buf);
             return -1;
         }
-        buf[i] = '/';
+        buf[i] = sep;
     }
     if (mkdir(buf, 0755) != 0 && errno != EEXIST) {
         sf_set_err(err, err_n, "cannot create %s", buf);
@@ -81,23 +111,99 @@ static int rm_one(const char *path)
     return rmdir(path);
 }
 
+static int is_abs_path(const char *path)
+{
+    if (!path || !path[0]) {
+        return 0;
+    }
+    if (path[0] == '/') {
+        return 1;
+    }
+#ifdef _WIN32
+    if (path[0] == '\\' || (is_drive_prefix(path) && is_sep(path[2]))) {
+        return 1;
+    }
+#endif
+    return 0;
+}
+
+static int path_prefix_ci(const char *path, const char *prefix, size_t plen)
+{
+#ifdef _WIN32
+    size_t i;
+    for (i = 0; i < plen; i++) {
+        if (tolower((unsigned char)path[i]) != tolower((unsigned char)prefix[i])) {
+            return 0;
+        }
+    }
+    return 1;
+#else
+    return strncmp(path, prefix, plen) == 0;
+#endif
+}
+
+static int is_inside_temp_env(const char *resolved, const char *var)
+{
+    const char *val = getenv(var);
+    char base[4096];
+    size_t blen;
+    size_t rlen;
+    if (!val || !val[0] || !realpath(val, base)) {
+        return 0;
+    }
+    blen = strlen(base);
+    while (blen > 1 && is_sep(base[blen - 1])) {
+        if (blen == 3 && is_drive_prefix(base)) {
+            break;
+        }
+        base[--blen] = 0;
+    }
+    if (blen == 0 || strcmp(base, "/") == 0) {
+        return 0;
+    }
+    if (is_drive_prefix(base) && blen <= 3) {
+        return 0;
+    }
+    rlen = strlen(resolved);
+    if (rlen <= blen + 1) {
+        return 0;
+    }
+    if (!path_prefix_ci(resolved, base, blen) || !is_sep(resolved[blen])) {
+        return 0;
+    }
+    return resolved[blen + 1] != 0;
+}
+
 int sf_rm_rf(const char *path)
 {
     char resolved[4096];
-    if (!path || path[0] != '/') {
+    int safe;
+    if (!is_abs_path(path)) {
         return -1;
     }
     if (!realpath(path, resolved)) {
         return -1;
     }
-    if (strcmp(resolved, "/") == 0 || strcmp(resolved, "/tmp") == 0) {
+    if (strcmp(resolved, "/") == 0 || strcmp(resolved, "\\") == 0 ||
+        strcmp(resolved, "/tmp") == 0 || strcmp(resolved, "/tmp/") == 0) {
         return -1;
     }
-    if (strncmp(resolved, "/tmp/", 5) != 0 && !strstr(resolved, "/.import-tmp")) {
+    if (is_drive_prefix(resolved) &&
+        (resolved[2] == 0 || (is_sep(resolved[2]) && resolved[3] == 0))) {
+        return -1;
+    }
+    safe = (strncmp(resolved, "/tmp/", 5) == 0 && resolved[5] != 0) ||
+           strstr(resolved, "/.import-tmp") != NULL ||
+           strstr(resolved, "\\.import-tmp") != NULL ||
+           is_inside_temp_env(resolved, "TEMP") ||
+           is_inside_temp_env(resolved, "TMP");
+    if (!safe) {
         return -1;
     }
     return rm_one(resolved);
 }
+
+#ifdef SF_HAVE_LIBARCHIVE
 
 static int normalize_rel(const char *in, char *out, size_t n)
 {
@@ -158,22 +264,26 @@ static int normalize_rel(const char *in, char *out, size_t n)
 static int mkdir_parent(const char *file, char *err, size_t err_n)
 {
     char dir[4096];
-    char *slash;
+    char *slash = NULL;
     size_t n = strlen(file);
+    size_t i;
     if (n >= sizeof dir) {
         sf_set_err(err, err_n, "path is too long");
         return -1;
     }
     memcpy(dir, file, n + 1);
-    slash = strrchr(dir, '/');
-    if (!slash || slash == dir) {
+    for (i = n; i > 0; i--) {
+        if (is_sep(dir[i - 1])) {
+            slash = dir + i - 1;
+            break;
+        }
+    }
+    if (!slash || slash == dir || (is_drive_prefix(dir) && slash == dir + 2)) {
         return 0;
     }
     *slash = 0;
     return sf_mkdir_p(dir, err, err_n);
 }
-
-#ifdef SF_HAVE_LIBARCHIVE
 
 /* The archive read through a descriptor (sf_open_source: a path, or one
  * Android's file picker gave), which the archive closes when it is freed. */
@@ -357,17 +467,42 @@ int sf_archive_export(const char *archive, SfArchiveMapFn map, void *user,
             sf_set_err(err, err_n, "cannot write %s", dest);
             return -1;
         }
-        for (;;) {
-            char block[65536];
-            la_ssize_t got = archive_read_data(a, block, sizeof block);
-            if (got == 0) {
-                break;
+        {
+            const uint64_t step = 16ull << 20;
+            const char *base = strrchr(norm, '/');
+            uint64_t copied = 0;
+            uint64_t next_report = step;
+            uint64_t total_size = (uint64_t)size;
+            unsigned long long total_mb = (unsigned long long)((total_size + (1ull << 19)) >> 20);
+            base = base ? base + 1 : norm;
+            if (total_mb == 0) {
+                total_mb = 1;
             }
-            if (got < 0 || fwrite(block, 1, (size_t)got, out) != (size_t)got) {
-                fclose(out);
-                archive_read_free(a);
-                sf_set_err(err, err_n, "failed while writing %s", dest);
-                return -1;
+            for (;;) {
+                char block[65536];
+                la_ssize_t got = archive_read_data(a, block, sizeof block);
+                if (got == 0) {
+                    break;
+                }
+                if (got < 0 || fwrite(block, 1, (size_t)got, out) != (size_t)got) {
+                    fclose(out);
+                    archive_read_free(a);
+                    sf_set_err(err, err_n, "failed while writing %s", dest);
+                    return -1;
+                }
+                copied += (uint64_t)got;
+                if (progress && total_size > step && copied >= next_report && copied < total_size) {
+                    char label[1100];
+                    unsigned long long done_mb = (unsigned long long)(copied >> 20);
+                    if (done_mb > total_mb) {
+                        done_mb = total_mb;
+                    }
+                    snprintf(label, sizeof label, "%s (%llu / %llu MB)", base, done_mb, total_mb);
+                    progress(label, progress_user);
+                    while (next_report <= copied) {
+                        next_report += step;
+                    }
+                }
             }
         }
         if (fclose(out) != 0) {

@@ -90,6 +90,14 @@ static int open_document(const char *uri)
 }
 
 static int s_doc_fd = -1;
+
+static void close_doc_fd(void)
+{
+    if (s_doc_fd >= 0) {
+        close(s_doc_fd);
+        s_doc_fd = -1;
+    }
+}
 #endif
 
 static void draw(void)
@@ -117,12 +125,21 @@ static void on_file(void *user, const char *const *files, int filter)
     SDL_UnlockMutex(s.lock);
 }
 
-/* each file the import writes: its name on the screen */
+/* each file or byte-progress label the import writes: display it on screen */
 static void progress(const char *path, void *user)
 {
-    const char *base = path ? strrchr(path, '/') : NULL;
+    const char *base = path;
+    const char *paren;
+    const char *p;
     (void)user;
-    base = base ? base + 1 : path;
+    if (path) {
+        paren = strstr(path, " (");
+        for (p = path; *p && (!paren || p < paren); p++) {
+            if (*p == '/' || *p == '\\') {
+                base = p + 1;
+            }
+        }
+    }
     SDL_LockMutex(s.lock);
     snprintf(s.status, sizeof s.status, "READING %s", base ? base : "");
     SDL_UnlockMutex(s.lock);
@@ -148,10 +165,14 @@ static void import_start(const char *install, const char *source)
     snprintf(s.source, sizeof s.source, "%s", source);
 #ifdef __ANDROID__
     if (strncmp(source, "content://", 10) == 0) {
-        if (s_doc_fd >= 0) {
-            close(s_doc_fd);
-        }
+        close_doc_fd();
         s_doc_fd = open_document(source);
+        if (s_doc_fd < 0) {
+            SDL_LockMutex(s.lock);
+            snprintf(s.status, sizeof s.status, "COULD NOT OPEN SELECTED FILE");
+            SDL_UnlockMutex(s.lock);
+            return;
+        }
         snprintf(s.source, sizeof s.source, "/proc/self/fd/%d", s_doc_fd);
     }
 #endif
@@ -172,6 +193,9 @@ static int import_poll(void)
     }
     sf_job_reset(&s.job);
     s.job.fn = NULL;
+#ifdef __ANDROID__
+    close_doc_fd();
+#endif
     if (s.ok) {
         return 1;
     }
@@ -269,6 +293,9 @@ int sf_setup_run(const char *install)
         draw();
         SDL_Delay(16);
     }
+#ifdef __ANDROID__
+    close_doc_fd();
+#endif
     sf_canvas_close(&s.canvas);
     SDL_DestroyMutex(s.lock);
     s.lock = NULL;
