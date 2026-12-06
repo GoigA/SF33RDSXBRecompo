@@ -19,6 +19,10 @@
  * fault but fail on a read-only page: sf_hist_touch makes such pages
  * writable first (src/port/files.c). */
 
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "port/port.h"
 
 #include <errno.h>
@@ -36,10 +40,9 @@
 #include <unistd.h>
 #endif
 
-#define PAGE 4096
 #define SPANS 16
-#define FRAMES 24        /* frames kept; a rollback goes back fewer */
-#define POOL_PAGES 8192  /* 32 MB of logged pages, shared by the frames */
+#define FRAMES 24              /* frames kept; a rollback goes back fewer */
+#define POOL_BYTES (32u << 20) /* 32 MiB of logged pages, shared by the frames */
 
 enum { CLEAN, LOGGING, DIRTY };
 
@@ -51,7 +54,7 @@ typedef struct Span {
 
 typedef struct Frame {
     int frame;
-    uint64_t slot0;   /* its first page in the pool (a count, not mod POOL_PAGES) */
+    uint64_t slot0;   /* its first page in the pool (a count, not mod pool_pages) */
     atomic_uint n;    /* pages logged */
     uint32_t *page;   /* their indices */
     uint64_t *slot;   /* their places in the pool, or ~0 when the pool was full */
@@ -63,6 +66,8 @@ typedef struct Frame {
  * in a page it might find read-only). */
 typedef struct Hist {
     int on;
+    size_t page_size;
+    size_t pool_pages;
     Span span[SPANS];
     int span_n;
     size_t pages;
@@ -86,13 +91,33 @@ static Hist *s_h;
 
 /* ---- pages ---- */
 
+static size_t os_page_size(void)
+{
+    size_t n = 0;
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    n = (size_t)si.dwPageSize;
+#else
+    long v = sysconf(_SC_PAGESIZE);
+    if (v > 0) {
+        n = (size_t)v;
+    }
+#endif
+    if (n < 4096 || (n & (n - 1)) != 0) {
+        return 4096;
+    }
+    return n;
+}
+
 static int page_of(const uint8_t *a, size_t *idx)
 {
     int i;
+    size_t ps = s_h->page_size;
     for (i = 0; i < s_h->span_n; i++) {
         const Span *s = &s_h->span[i];
-        if (a >= s->p && a < s->p + s->pages * PAGE) {
-            *idx = s->first + (size_t)(a - s->p) / PAGE;
+        if (a >= s->p && a < s->p + s->pages * ps) {
+            *idx = s->first + (size_t)(a - s->p) / ps;
             return 1;
         }
     }
@@ -102,10 +127,11 @@ static int page_of(const uint8_t *a, size_t *idx)
 static uint8_t *page_addr(size_t idx)
 {
     int i;
+    size_t ps = s_h->page_size;
     for (i = 0; i < s_h->span_n; i++) {
         const Span *s = &s_h->span[i];
         if (idx < s->first + s->pages) {
-            return s->p + (idx - s->first) * PAGE;
+            return s->p + (idx - s->first) * ps;
         }
     }
     return NULL;
@@ -125,10 +151,11 @@ static void protect(uint8_t *p, size_t n, int writable)
 static void put_back(uint8_t *page, const uint8_t *src)
 {
     const SfStateRegion *reg = s_h->reg;
+    size_t ps = s_h->page_size;
     int i;
     for (i = 0; i < s_h->reg_n; i++) {
         uint8_t *lo = reg[i].p > page ? reg[i].p : page;
-        uint8_t *hi = reg[i].p + reg[i].n < page + PAGE ? reg[i].p + reg[i].n : page + PAGE;
+        uint8_t *hi = reg[i].p + reg[i].n < page + ps ? reg[i].p + reg[i].n : page + ps;
         if (hi > lo) {
             memcpy(lo, src + (lo - page), (size_t)(hi - lo));
         }
@@ -143,9 +170,11 @@ static int on_write(void *addr)
 {
     Hist *h = s_h;
     size_t idx;
+    size_t ps;
     if (!h || !h->on || !page_of(addr, &idx)) {
         return 0;
     }
+    ps = h->page_size;
     for (;;) {
         uint8_t st = atomic_load(&h->state[idx]);
         if (st == CLEAN) {
@@ -158,7 +187,7 @@ static int on_write(void *addr)
             /* writable already: another thread's fault opened it while
              * this one was on its way, or the page is not ours to keep */
             uint8_t *p = page_addr(idx);
-            protect(p, PAGE, 1);
+            protect(p, ps, 1);
             return 1;
         }
         /* LOGGING: another thread is copying it */
@@ -168,15 +197,15 @@ static int on_write(void *addr)
         uint8_t *p = page_addr(idx);
         unsigned k = atomic_fetch_add(&f->n, 1);
         uint64_t slot = atomic_fetch_add(&h->pool_head, 1);
-        if (slot - h->pool_tail >= POOL_PAGES) {
+        if (slot - h->pool_tail >= h->pool_pages) {
             atomic_store(&h->pool_full, 1);
             slot = ~(uint64_t)0;
         } else {
-            memcpy(h->pool + (slot % POOL_PAGES) * PAGE, p, PAGE);
+            memcpy(h->pool + (slot % h->pool_pages) * ps, p, ps);
         }
         f->page[k] = (uint32_t)idx;
         f->slot[k] = slot;
-        protect(p, PAGE, 1);
+        protect(p, ps, 1);
         atomic_store(&h->state[idx], DIRTY);
     }
     return 1;
@@ -244,24 +273,26 @@ static void protect_all(int writable)
 {
     int i;
     size_t a;
+    size_t ps = s_h->page_size;
     for (i = 0; i < s_h->span_n; i++) {
-        protect(s_h->span[i].p, s_h->span[i].pages * PAGE, writable);
+        protect(s_h->span[i].p, s_h->span[i].pages * ps, writable);
     }
     /* the always-copied pages stay writable */
     for (a = 0; a < s_h->always_n; a++) {
-        protect(page_addr(s_h->always[a]), PAGE, 1);
+        protect(page_addr(s_h->always[a]), ps, 1);
     }
 }
 
 static void frame_open(Frame *f, int frame)
 {
     size_t a;
+    size_t ps = s_h->page_size;
     f->frame = frame;
     f->slot0 = atomic_load(&s_h->pool_head);
     atomic_store(&f->n, 0);
     sf_sound_state_save(f->sound);
     for (a = 0; a < s_h->always_n; a++) {
-        memcpy(f->always + a * PAGE, page_addr(s_h->always[a]), PAGE);
+        memcpy(f->always + a * ps, page_addr(s_h->always[a]), ps);
     }
 }
 
@@ -270,9 +301,10 @@ static void frame_close(Frame *f)
 {
     unsigned i;
     unsigned n = atomic_load(&f->n);
+    size_t ps = s_h->page_size;
     for (i = 0; i < n; i++) {
         uint8_t dirty = DIRTY;
-        protect(page_addr(f->page[i]), PAGE, 0);
+        protect(page_addr(f->page[i]), ps, 0);
         atomic_compare_exchange_strong(&s_h->state[f->page[i]], &dirty, CLEAN);
     }
 }
@@ -280,6 +312,7 @@ static void frame_close(Frame *f)
 static void build(void)
 {
     SfStateRegion *reg = s_h->reg;
+    size_t ps = s_h->page_size;
     int n;
     int i;
     size_t k;
@@ -288,25 +321,25 @@ static void build(void)
     s_h->span_n = 0;
     s_h->pages = 0;
     for (i = 0; i < n && s_h->span_n < SPANS; i++) {
-        uint8_t *lo = (uint8_t *)((uintptr_t)reg[i].p & ~(uintptr_t)(PAGE - 1));
-        uint8_t *hi = (uint8_t *)(((uintptr_t)(reg[i].p + reg[i].n) + PAGE - 1) & ~(uintptr_t)(PAGE - 1));
+        uint8_t *lo = (uint8_t *)((uintptr_t)reg[i].p & ~(uintptr_t)(ps - 1));
+        uint8_t *hi = (uint8_t *)(((uintptr_t)(reg[i].p + reg[i].n) + ps - 1) & ~(uintptr_t)(ps - 1));
         Span *last = s_h->span_n ? &s_h->span[s_h->span_n - 1] : NULL;
         if (!reg[i].n) {
             continue;
         }
-        if (last && lo < last->p + last->pages * PAGE) {
+        if (last && lo < last->p + last->pages * ps) {
             /* the regions share a page (a small cut between them) */
-            lo = last->p + last->pages * PAGE;
+            lo = last->p + last->pages * ps;
             if (hi <= lo) {
                 continue;
             }
         }
-        if (last && lo == last->p + last->pages * PAGE) {
-            last->pages += (size_t)(hi - lo) / PAGE;
+        if (last && lo == last->p + last->pages * ps) {
+            last->pages += (size_t)(hi - lo) / ps;
         } else {
             Span *s = &s_h->span[s_h->span_n++];
             s->p = lo;
-            s->pages = (size_t)(hi - lo) / PAGE;
+            s->pages = (size_t)(hi - lo) / ps;
         }
     }
     for (i = 0; i < s_h->span_n; i++) {
@@ -321,12 +354,12 @@ static void build(void)
         size_t covered = 0;
         for (i = 0; i < n; i++) {
             uint8_t *lo = reg[i].p > p ? reg[i].p : p;
-            uint8_t *hi = reg[i].p + reg[i].n < p + PAGE ? reg[i].p + reg[i].n : p + PAGE;
+            uint8_t *hi = reg[i].p + reg[i].n < p + ps ? reg[i].p + reg[i].n : p + ps;
             if (hi > lo) {
                 covered += (size_t)(hi - lo);
             }
         }
-        if (covered < PAGE) {
+        if (covered < ps) {
             s_h->always[s_h->always_n++] = (uint32_t)k;
         }
     }
@@ -374,17 +407,19 @@ int sf_hist_start(int frame)
     if (!s_h) {
         return -1;
     }
+    s_h->page_size = os_page_size();
+    s_h->pool_pages = (size_t)POOL_BYTES / s_h->page_size;
     build();
-    ok = s_h->pages > 0;
+    ok = s_h->pages > 0 && s_h->pool_pages > 0;
     s_h->state = calloc(s_h->pages, 1);
-    s_h->pool = malloc((size_t)POOL_PAGES * PAGE);
+    s_h->pool = malloc(s_h->pool_pages * s_h->page_size);
     ok = ok && s_h->state && s_h->pool && s_h->always;
     for (i = 0; ok && i < FRAMES; i++) {
         Frame *f = &s_h->f[i];
         f->page = malloc(s_h->pages * sizeof *f->page);
         f->slot = malloc(s_h->pages * sizeof *f->slot);
         f->sound = malloc(sf_sound_state_size());
-        f->always = malloc(s_h->always_n * PAGE + 1);
+        f->always = malloc(s_h->always_n * s_h->page_size + 1);
         ok = f->page && f->slot && f->sound && f->always;
     }
     if (!ok) {
@@ -397,7 +432,8 @@ int sf_hist_start(int frame)
     frame_open(&s_h->f[0], frame);
     s_h->on = 1;
     protect_all(0);
-    fprintf(stderr, "history: %zu pages kept, %zu copied each frame\n", s_h->pages - s_h->always_n, s_h->always_n);
+    fprintf(stderr, "history: %zu pages kept, %zu copied each frame (%zu B page)\n",
+            s_h->pages - s_h->always_n, s_h->always_n, s_h->page_size);
     return 0;
 }
 
@@ -478,12 +514,12 @@ int sf_hist_load(int frame)
         unsigned k;
         for (k = 0; k < n; k++) {
             if (f->slot[k] != ~(uint64_t)0) {
-                put_back(page_addr(f->page[k]), s_h->pool + (f->slot[k] % POOL_PAGES) * PAGE);
+                put_back(page_addr(f->page[k]), s_h->pool + (f->slot[k] % s_h->pool_pages) * s_h->page_size);
             }
         }
     }
     for (a = 0; a < s_h->always_n; a++) {
-        put_back(page_addr(s_h->always[a]), target->always + a * PAGE);
+        put_back(page_addr(s_h->always[a]), target->always + a * s_h->page_size);
     }
     sf_sound_state_restore(target->sound);
     sf_state_restored();
@@ -502,12 +538,15 @@ int sf_hist_load(int frame)
  * and writable first. */
 void sf_hist_touch(void *p, size_t n)
 {
-    uint8_t *a = (uint8_t *)((uintptr_t)p & ~(uintptr_t)(PAGE - 1));
+    uint8_t *a;
     uint8_t *end = (uint8_t *)p + n;
-    if (!s_h || !s_h->on) {
+    size_t ps;
+    if (!s_h || !s_h->on || !n) {
         return;
     }
-    for (; a < end; a += PAGE) {
+    ps = s_h->page_size;
+    a = (uint8_t *)((uintptr_t)p & ~(uintptr_t)(ps - 1));
+    for (; a < end; a += ps) {
         size_t idx;
         if (page_of(a, &idx) && atomic_load(&s_h->state[idx]) != DIRTY) {
             on_write(a);
