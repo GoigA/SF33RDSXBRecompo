@@ -33,6 +33,7 @@
  * machine's packets; SF_NET_FUZZ=SEED presses random pads;
  * SF_NET_FRAMES=N ends the program after frame N. */
 
+#include "port/net_wire.h"
 #include "port/pad.h"
 #include "port/port.h"
 
@@ -41,15 +42,10 @@
 
 int sf_net_settings(struct _SAVE_W *sw, SystemDir *dir);
 
-#include <SDL3/SDL.h>
-
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
 #define WIN32_LEAN_AND_MEAN
 #define NOGDI /* its Polygon is the game's name for another thing */
 #include <winsock2.h>
@@ -70,18 +66,23 @@ typedef int sock_t;
 #define sock_close close
 #endif
 
-#define NET_MAGIC 0x504E3353u /* "S3NP" */
-#define NET_VERSION 1
+#include <SDL3/SDL.h>
+
+#include <limits.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #define RING 256          /* frames of pads and hashes kept */
 #define MAX_AHEAD 8       /* frames run past the other's last pad */
-#define SEND_MAX 40       /* pads in one packet */
 #define HASH_EVERY 30     /* frames between sync hashes */
 #define TIMEOUT_MS 6000   /* no packet that long: the other has gone */
-#define PAD_BYTES 27
+#define HELLO_BURST 8
+#define HELLO_REFILL_MS 250
 
-enum { PK_HELLO = 1, PK_WELCOME, PK_REJECT, PK_INPUT, PK_BYE };
 enum { ST_OFF, ST_HOSTING, ST_JOINING, ST_PLAYING };
-enum { REJ_VERSION = 1, REJ_DATA, REJ_IMAGE, REJ_BUSY };
 
 extern struct _SAVE_W save_w[6];
 extern SystemDir system_dir[6];
@@ -105,7 +106,7 @@ static const Press k_walk[] = {
 #define WALK_END 700
 
 typedef struct Packet {
-    uint8_t b[1400];
+    uint8_t b[NET_PACKET_MAX];
     int n;
 } Packet;
 
@@ -118,12 +119,15 @@ static struct {
     int state;
     int host; /* this machine is player 1 */
     sock_t s;
+    int sock_family;
+    int dual_stack;
     struct sockaddr_storage peer;
     socklen_t peer_n;
     int have_peer;
     uint32_t nonce;
     Uint64 last_heard;
     Uint64 last_hello;
+    SfNetRateLimit hello_rl;
 
     /* the settings the session plays on (the host's) */
     struct _SAVE_W save;
@@ -174,63 +178,6 @@ static struct {
 
 /* ---- the wire ---- */
 
-static void put32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
-
-static uint32_t get32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static void pad_put(uint8_t *p, const XbGamepad *x)
-{
-    float f[4] = { x->lx, x->ly, x->rx, x->ry };
-    int i;
-    p[0] = (uint8_t)(x->connected != 0);
-    p[1] = (uint8_t)x->buttons;
-    p[2] = (uint8_t)(x->buttons >> 8);
-    memcpy(p + 3, x->analog, 8);
-    for (i = 0; i < 4; i++) {
-        uint32_t u;
-        memcpy(&u, &f[i], 4);
-        put32(p + 11 + i * 4, u);
-    }
-}
-
-static void pad_get(XbGamepad *x, const uint8_t *p)
-{
-    float *f[4] = { &x->lx, &x->ly, &x->rx, &x->ry };
-    int i;
-    memset(x, 0, sizeof *x);
-    x->connected = p[0];
-    x->buttons = (uint16_t)(p[1] | (p[2] << 8));
-    memcpy(x->analog, p + 3, 8);
-    for (i = 0; i < 4; i++) {
-        uint32_t u = get32(p + 11 + i * 4);
-        memcpy(f[i], &u, 4);
-    }
-}
-
-static int pad_same(const XbGamepad *a, const XbGamepad *b)
-{
-    uint8_t x[PAD_BYTES];
-    uint8_t y[PAD_BYTES];
-    pad_put(x, a);
-    pad_put(y, b);
-    return memcmp(x, y, sizeof x) == 0;
-}
-
-static void pad_neutral(XbGamepad *x)
-{
-    memset(x, 0, sizeof *x);
-    x->connected = 1;
-}
-
 /* What both machines must have alike to play one game: this code, the
  * structures' sizes, the disc, and the retail image for the tables the
  * game reads past (src/port/retail.c). */
@@ -243,20 +190,20 @@ static uint32_t compat(void)
     return (uint32_t)(h ^ (h >> 32));
 }
 
-static void head(Packet *p, int type)
+static void raw_send_to(const Packet *p, const struct sockaddr_storage *to, socklen_t to_n)
 {
-    put32(p->b, NET_MAGIC);
-    p->b[4] = (uint8_t)type;
-    put32(p->b + 5, s_n.nonce);
-    p->n = 9;
+    if (s_n.s == SOCK_NONE || !to || to_n <= 0 || p->n <= 0) {
+        return;
+    }
+    (void)sendto(s_n.s, (const char *)p->b, p->n, 0, (const struct sockaddr *)to, to_n);
 }
 
 static void raw_send(const Packet *p)
 {
-    if (s_n.s == SOCK_NONE || !s_n.have_peer) {
+    if (!s_n.have_peer) {
         return;
     }
-    sendto(s_n.s, (const char *)p->b, p->n, 0, (const struct sockaddr *)&s_n.peer, s_n.peer_n);
+    raw_send_to(p, &s_n.peer, s_n.peer_n);
 }
 
 static void send_packet(const Packet *p)
@@ -290,14 +237,10 @@ static void send_due(void)
 
 /* ---- the socket ---- */
 
-static int sock_open(int port)
+static int wsa_init(void)
 {
-    struct sockaddr_in6 a6;
-    struct sockaddr_in a4;
-    int off = 0;
 #ifdef _WIN32
     static int wsa;
-    u_long nb = 1;
     if (!wsa) {
         WSADATA w;
         if (WSAStartup(MAKEWORD(2, 2), &w) != 0) {
@@ -306,20 +249,43 @@ static int sock_open(int port)
         wsa = 1;
     }
 #endif
-    /* both IPv6 and IPv4 on one socket where the system allows */
-    s_n.s = socket(AF_INET6, SOCK_DGRAM, 0);
-    if (s_n.s != SOCK_NONE) {
-        setsockopt(s_n.s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
-        memset(&a6, 0, sizeof a6);
-        a6.sin6_family = AF_INET6;
-        a6.sin6_addr = in6addr_any;
-        a6.sin6_port = htons((uint16_t)port);
-        if (bind(s_n.s, (struct sockaddr *)&a6, sizeof a6) != 0) {
-            sock_close(s_n.s);
-            s_n.s = SOCK_NONE;
+    return 0;
+}
+
+static int sock_open_family(int family, int port, int allow_fallback)
+{
+    int off = 0;
+#ifdef _WIN32
+    u_long nb = 1;
+#endif
+    if (wsa_init() != 0) {
+        return -1;
+    }
+    s_n.dual_stack = 0;
+    s_n.sock_family = 0;
+    if (family == AF_INET6) {
+        struct sockaddr_in6 a6;
+        s_n.s = socket(AF_INET6, SOCK_DGRAM, 0);
+        if (s_n.s != SOCK_NONE) {
+            /* Enable dual-stack so IPv4-mapped peers reach the same socket. */
+            if (setsockopt(s_n.s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off) == 0) {
+                s_n.dual_stack = 1;
+            }
+            memset(&a6, 0, sizeof a6);
+            a6.sin6_family = AF_INET6;
+            a6.sin6_addr = in6addr_any;
+            a6.sin6_port = htons((uint16_t)port);
+            if (bind(s_n.s, (struct sockaddr *)&a6, sizeof a6) == 0) {
+                s_n.sock_family = AF_INET6;
+            } else {
+                sock_close(s_n.s);
+                s_n.s = SOCK_NONE;
+                s_n.dual_stack = 0;
+            }
         }
     }
-    if (s_n.s == SOCK_NONE) {
+    if (s_n.s == SOCK_NONE && (family == AF_INET || (family == AF_INET6 && allow_fallback))) {
+        struct sockaddr_in a4;
         s_n.s = socket(AF_INET, SOCK_DGRAM, 0);
         if (s_n.s == SOCK_NONE) {
             return -1;
@@ -333,108 +299,120 @@ static int sock_open(int port)
             s_n.s = SOCK_NONE;
             return -1;
         }
+        s_n.sock_family = AF_INET;
+    }
+    if (s_n.s == SOCK_NONE) {
+        return -1;
     }
 #ifdef _WIN32
     ioctlsocket(s_n.s, FIONBIO, &nb);
 #else
-    fcntl(s_n.s, F_SETFL, fcntl(s_n.s, F_GETFL) | O_NONBLOCK);
+    fcntl(s_n.s, F_SETFL, fcntl(s_n.s, F_GETFL, 0) | O_NONBLOCK);
 #endif
     return 0;
 }
 
+static int sock_open(int port)
+{
+    return sock_open_family(AF_INET6, port, 1);
+}
+
 static int peer_set(const struct sockaddr *sa, socklen_t n)
 {
-    memcpy(&s_n.peer, sa, n);
+    if (!sa || n <= 0 || (size_t)n > sizeof s_n.peer) {
+        return -1;
+    }
+    memset(&s_n.peer, 0, sizeof s_n.peer);
+    memcpy(&s_n.peer, sa, (size_t)n);
     s_n.peer_n = n;
     s_n.have_peer = 1;
     return 0;
 }
 
-/* A literal address, written straight into the socket's family. A lookup
- * of an IPv4 number through an IPv6 socket fails on some systems (the
- * phone's), which used to leave the lobby's A press with nothing on
- * screen. */
-static int peer_literal(const char *host, int port, int family)
+static int is_v4mapped(const uint8_t ip[16])
 {
-    struct in_addr v4;
-    struct in6_addr v6;
-    if (inet_pton(AF_INET, host, &v4) == 1) {
-        if (family == AF_INET) {
-            struct sockaddr_in a;
-            memset(&a, 0, sizeof a);
-            a.sin_family = AF_INET;
-            a.sin_port = htons((uint16_t)port);
-            a.sin_addr = v4;
-            return peer_set((const struct sockaddr *)&a, sizeof a);
-        }
-        {
-            struct sockaddr_in6 a;
-            memset(&a, 0, sizeof a);
-            a.sin6_family = AF_INET6;
-            a.sin6_port = htons((uint16_t)port);
-            a.sin6_addr.s6_addr[10] = 0xFF;
-            a.sin6_addr.s6_addr[11] = 0xFF;
-            memcpy(a.sin6_addr.s6_addr + 12, &v4, 4);
-            return peer_set((const struct sockaddr *)&a, sizeof a);
-        }
+    static const uint8_t k_prefix[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+    return memcmp(ip, k_prefix, 12) == 0;
+}
+
+static int norm_addr(const struct sockaddr_storage *sa, socklen_t n, uint8_t ip16[16], uint16_t *port, uint32_t *scope)
+{
+    if (!sa || n <= 0) {
+        return -1;
     }
-    if (family == AF_INET6 && inet_pton(AF_INET6, host, &v6) == 1) {
-        struct sockaddr_in6 a;
-        memset(&a, 0, sizeof a);
-        a.sin6_family = AF_INET6;
-        a.sin6_port = htons((uint16_t)port);
-        a.sin6_addr = v6;
-        return peer_set((const struct sockaddr *)&a, sizeof a);
+    if (sa->ss_family == AF_INET && n >= (socklen_t)sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *a4 = (const struct sockaddr_in *)sa;
+        memset(ip16, 0, 10);
+        ip16[10] = 0xFF;
+        ip16[11] = 0xFF;
+        memcpy(ip16 + 12, &a4->sin_addr, 4);
+        *port = a4->sin_port;
+        *scope = 0;
+        return 0;
+    }
+    if (sa->ss_family == AF_INET6 && n >= (socklen_t)sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)sa;
+        memcpy(ip16, &a6->sin6_addr, 16);
+        *port = a6->sin6_port;
+        *scope = is_v4mapped(ip16) ? 0u : (uint32_t)a6->sin6_scope_id;
+        return 0;
     }
     return -1;
 }
 
-/* The other machine's address, as the socket's family takes it. */
-static int resolve(const char *text, int port)
+static int addr_equal(const struct sockaddr_storage *a, socklen_t a_n, const struct sockaddr_storage *b, socklen_t b_n)
+{
+    uint8_t ip_a[16];
+    uint8_t ip_b[16];
+    uint16_t port_a;
+    uint16_t port_b;
+    uint32_t scope_a;
+    uint32_t scope_b;
+    if (norm_addr(a, a_n, ip_a, &port_a, &scope_a) != 0 ||
+        norm_addr(b, b_n, ip_b, &port_b, &scope_b) != 0) {
+        return 0;
+    }
+    return port_a == port_b && scope_a == scope_b && memcmp(ip_a, ip_b, 16) == 0;
+}
+
+/* Resolve the peer address via AF_UNSPEC and open a socket of its family. */
+static int resolve_and_open(const char *text, int default_port)
 {
     char host[256];
     char serv[16];
     struct addrinfo hints;
     struct addrinfo *res = NULL;
-    struct sockaddr_storage mine;
-    socklen_t mine_n = sizeof mine;
-    const char *colon = strrchr(text, ':');
-    int family;
-    snprintf(host, sizeof host, "%s", text);
-    /* ADDRESS:PORT, [V6]:PORT, or an address alone */
-    if (host[0] == '[') {
-        char *end = strchr(host, ']');
-        if (end) {
-            *end = 0;
-            if (end[1] == ':') {
-                port = atoi(end + 2);
-            }
-            memmove(host, host + 1, strlen(host + 1) + 1);
-        }
-    } else if (colon && strchr(text, ':') == colon) {
-        host[colon - text] = 0;
-        port = atoi(colon + 1);
+    struct addrinfo *p;
+    int port = 0;
+
+    if (sf_net_parse_addr(text, default_port, host, sizeof host, &port) != 0) {
+        return -1;
+    }
+    if (wsa_init() != 0) {
+        return -1;
     }
     snprintf(serv, sizeof serv, "%d", port);
-    getsockname(s_n.s, (struct sockaddr *)&mine, &mine_n);
-    family = mine.ss_family;
-    if (peer_literal(host, port, family) == 0) {
-        return 0;
-    }
     memset(&hints, 0, sizeof hints);
-    hints.ai_family = family;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
-    if (family == AF_INET6) {
-        hints.ai_flags = AI_V4MAPPED | AI_ALL;
-    }
     if (getaddrinfo(host, serv, &hints, &res) != 0 || !res) {
         return -1;
     }
-    memcpy(&s_n.peer, res->ai_addr, res->ai_addrlen);
-    s_n.peer_n = (socklen_t)res->ai_addrlen;
-    s_n.have_peer = 1;
+    for (p = res; p; p = p->ai_next) {
+        if (p->ai_family != AF_INET && p->ai_family != AF_INET6) {
+            continue;
+        }
+        if (sock_open_family(p->ai_family, 0, 0) == 0) {
+            if (peer_set(p->ai_addr, (socklen_t)p->ai_addrlen) == 0) {
+                freeaddrinfo(res);
+                return 0;
+            }
+            sock_close(s_n.s);
+            s_n.s = SOCK_NONE;
+        }
+    }
     freeaddrinfo(res);
-    return 0;
+    return -1;
 }
 
 /* ---- the session ---- */
@@ -486,13 +464,13 @@ static void begin(void)
     s_n.menu_at = 0;
     s_n.back_held = 0;
     for (i = 0; i < RING; i++) {
-        pad_neutral(&s_n.local[i]);
-        pad_neutral(&s_n.remote[i]);
+        sf_net_pad_neutral(&s_n.local[i]);
+        sf_net_pad_neutral(&s_n.remote[i]);
         s_n.guessed[i] = 0;
     }
     /* the first frames' own pads, before the delay has any */
     for (i = 1; i <= s_n.delay; i++) {
-        pad_neutral(&s_n.local[i % RING]);
+        sf_net_pad_neutral(&s_n.local[i % RING]);
     }
     s_n.local_last = s_n.delay;
     s_n.settings_on = 1;
@@ -502,14 +480,25 @@ static void begin(void)
     say("playing (input delay %d)", s_n.delay);
 }
 
-static void end(const char *why)
+static void send_bye(void)
 {
     Packet p;
+    SfNetPacket pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.type = PK_BYE;
+    pkt.nonce = s_n.nonce;
+    p.n = sf_net_wire_encode(&pkt, p.b, sizeof p.b);
+    if (p.n > 0) {
+        raw_send(&p);
+    }
+}
+
+static void end(const char *why)
+{
     if (s_n.state == ST_OFF) {
         return;
     }
-    head(&p, PK_BYE);
-    raw_send(&p);
+    send_bye();
     say("%s", why);
     sf_hist_stop();
     s_n.state = ST_OFF;
@@ -547,6 +536,7 @@ int sf_net_host(int port)
 {
     memset(&s_n, 0, sizeof s_n);
     s_n.s = SOCK_NONE;
+    sf_net_rate_limit_init(&s_n.hello_rl, HELLO_BURST, HELLO_REFILL_MS);
     env_tests();
     if (!sf_retail_image_ok()) {
         say("Import the disc again first.");
@@ -581,29 +571,45 @@ int sf_net_host_delay(int port, int delay)
  * call it (the way out a packet would take; nothing is sent). */
 void sf_net_local_address(char *out, size_t n)
 {
-    struct sockaddr_in to;
-    struct sockaddr_in me;
-    socklen_t me_n = sizeof me;
+    struct sockaddr_in to4;
+    struct sockaddr_in me4;
+    struct sockaddr_in6 to6;
+    struct sockaddr_in6 me6;
+    socklen_t me_n;
     sock_t s;
     snprintf(out, n, "?");
-#ifdef _WIN32
-    {
-        WSADATA w;
-        WSAStartup(MAKEWORD(2, 2), &w);
-    }
-#endif
-    s = socket(AF_INET, SOCK_DGRAM, 0);
-    if (s == SOCK_NONE) {
+    if (wsa_init() != 0) {
         return;
     }
-    memset(&to, 0, sizeof to);
-    to.sin_family = AF_INET;
-    to.sin_port = htons(53);
-    to.sin_addr.s_addr = htonl(0x08080808u);
-    if (connect(s, (struct sockaddr *)&to, sizeof to) == 0 && getsockname(s, (struct sockaddr *)&me, &me_n) == 0) {
-        inet_ntop(AF_INET, &me.sin_addr, out, (socklen_t)n);
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s != SOCK_NONE) {
+        memset(&to4, 0, sizeof to4);
+        to4.sin_family = AF_INET;
+        to4.sin_port = htons(53);
+        to4.sin_addr.s_addr = htonl(0x08080808u);
+        me_n = sizeof me4;
+        if (connect(s, (struct sockaddr *)&to4, sizeof to4) == 0 &&
+            getsockname(s, (struct sockaddr *)&me4, &me_n) == 0 &&
+            inet_ntop(AF_INET, &me4.sin_addr, out, (socklen_t)n) != NULL) {
+            sock_close(s);
+            return;
+        }
+        sock_close(s);
     }
-    sock_close(s);
+    s = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (s != SOCK_NONE) {
+        memset(&to6, 0, sizeof to6);
+        to6.sin6_family = AF_INET6;
+        to6.sin6_port = htons(53);
+        if (inet_pton(AF_INET6, "2001:4860:4860::8888", &to6.sin6_addr) == 1) {
+            me_n = sizeof me6;
+            if (connect(s, (struct sockaddr *)&to6, sizeof to6) == 0 &&
+                getsockname(s, (struct sockaddr *)&me6, &me_n) == 0) {
+                inet_ntop(AF_INET6, &me6.sin6_addr, out, (socklen_t)n);
+            }
+        }
+        sock_close(s);
+    }
 }
 
 int sf_net_join(const char *address)
@@ -615,7 +621,7 @@ int sf_net_join(const char *address)
         say("Import the disc again first.");
         return -1;
     }
-    if (sock_open(0) != 0 || resolve(address, SF_NET_PORT) != 0) {
+    if (resolve_and_open(address, SF_NET_PORT) != 0) {
         say("%s could not be found", address);
         if (s_n.s != SOCK_NONE) {
             sock_close(s_n.s);
@@ -626,6 +632,9 @@ int sf_net_join(const char *address)
     s_n.host = 0;
     s_n.state = ST_JOINING;
     s_n.nonce = SDL_rand_bits();
+    if (s_n.nonce == 0) {
+        s_n.nonce = 1;
+    }
     memcpy(s_n.guest_pad, &save_w[1].Pad_Infor[0], sizeof s_n.guest_pad);
     s_n.last_heard = SDL_GetTicks();
     snprintf(s_n.calling, sizeof s_n.calling, "%s", address);
@@ -659,12 +668,10 @@ void sf_net_stop(void)
  * the title. Sent a few times, as a lost goodbye leaves them waiting. */
 void sf_net_quit(void)
 {
-    Packet p;
     int i;
     if (s_n.state == ST_PLAYING) {
-        head(&p, PK_BYE);
         for (i = 0; i < 3; i++) {
-            raw_send(&p);
+            send_bye();
         }
         if (s_n.s != SOCK_NONE) {
             sock_close(s_n.s);
@@ -678,112 +685,123 @@ void sf_net_quit(void)
 
 /* ---- packets in ---- */
 
-static void on_input(const uint8_t *b, int n)
+static void send_reject_to(const struct sockaddr_storage *to, socklen_t to_n, uint32_t nonce, uint8_t reason)
 {
-    int first;
-    int count;
-    int i;
-    int at;
-    if (n < 9 + 5) {
-        return;
+    Packet p;
+    SfNetPacket pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.type = PK_REJECT;
+    pkt.nonce = nonce;
+    pkt.u.reject.reason = reason;
+    p.n = sf_net_wire_encode(&pkt, p.b, sizeof p.b);
+    if (p.n > 0) {
+        raw_send_to(&p, to, to_n);
     }
-    first = (int)get32(b + 9);
-    count = b[13];
-    at = 14;
-    if (n < at + count * PAD_BYTES + 24) {
-        return;
-    }
-    for (i = 0; i < count; i++, at += PAD_BYTES) {
-        int f = first + i;
-        if (f == s_n.remote_last + 1) {
-            XbGamepad x;
-            pad_get(&x, b + at);
-            s_n.remote[f % RING] = x;
-            s_n.remote_last = f;
-            if (f <= s_n.cur && f >= WALK_END && s_n.guessed[f % RING] && !pad_same(&x, &s_n.guess[f % RING]) &&
-                (s_n.mismatch == 0 || f < s_n.mismatch)) {
-                s_n.mismatch = f;
+}
+
+static void on_input(const SfNetInput *in)
+{
+    uint8_t i;
+    if (in->first <= (uint32_t)INT_MAX - SEND_MAX) {
+        for (i = 0; i < in->count; i++) {
+            int f = (int)(in->first + (uint32_t)i);
+            if (f == s_n.remote_last + 1) {
+                const XbGamepad *x = &in->pads[i];
+                s_n.remote[f % RING] = *x;
+                s_n.remote_last = f;
+                if (f <= s_n.cur && f >= WALK_END && s_n.guessed[f % RING] &&
+                    !sf_net_pad_same(x, &s_n.guess[f % RING]) &&
+                    (s_n.mismatch == 0 || f < s_n.mismatch)) {
+                    s_n.mismatch = f;
+                }
             }
         }
     }
-    {
-        int ack = (int)get32(b + at);
-        int frame = (int)get32(b + at + 4);
-        int hf = (int)get32(b + at + 8);
-        uint32_t hv = get32(b + at + 12);
-        uint32_t ts = get32(b + at + 16);
-        uint32_t echo = get32(b + at + 20);
-        if (ack > s_n.local_acked) {
-            s_n.local_acked = ack;
-        }
-        if (frame > s_n.remote_frame) {
-            s_n.remote_frame = frame;
-        }
-        if (hf > s_n.rhash_frame) {
-            s_n.rhash_frame = hf;
-            s_n.rhash = hv;
-        }
-        s_n.echo = ts;
-        if (echo) {
-            s_n.rtt_ms = (Uint32)SDL_GetTicks() - echo;
-        }
+    if (in->ack <= (uint32_t)INT_MAX && (int)in->ack <= s_n.local_last && (int)in->ack > s_n.local_acked) {
+        s_n.local_acked = (int)in->ack;
+    }
+    if (in->frame <= (uint32_t)INT_MAX && (int)in->frame > s_n.remote_frame) {
+        s_n.remote_frame = (int)in->frame;
+    }
+    if (in->hash_frame <= (uint32_t)INT_MAX && (int)in->hash_frame > s_n.rhash_frame) {
+        s_n.rhash_frame = (int)in->hash_frame;
+        s_n.rhash = in->hash_val;
+    }
+    s_n.echo = in->ts;
+    if (in->echo) {
+        s_n.rtt_ms = (Uint32)SDL_GetTicks() - in->echo;
     }
 }
 
 static void on_packet(const uint8_t *b, int n, const struct sockaddr_storage *from, socklen_t from_n)
 {
-    Packet p;
-    int type;
-    if (n < 9 || get32(b) != NET_MAGIC) {
+    SfNetWireSizes sizes;
+    SfNetPacket pkt;
+    int rc;
+
+    if (n <= 0) {
         return;
     }
-    type = b[4];
-    if (s_n.state == ST_HOSTING && type == PK_HELLO) {
-        uint32_t want = compat();
-        if (n < 9 + 4 + 2 + (int)sizeof s_n.guest_pad) {
+    sizes.hello_pad = sizeof s_n.guest_pad;
+    sizes.welcome_save = sizeof s_n.save;
+    sizes.welcome_dir = sizeof s_n.dir;
+
+    rc = sf_net_wire_decode_sized(b, (size_t)n, &sizes, &pkt);
+    if (rc == NET_WIRE_ERR_VERSION && pkt.type == PK_HELLO && s_n.state == ST_HOSTING) {
+        if (sf_net_rate_limit_allow(&s_n.hello_rl, SDL_GetTicks())) {
+            send_reject_to(from, from_n, pkt.nonce, REJ_VERSION);
+        }
+        return;
+    }
+    if (rc != NET_WIRE_OK) {
+        return;
+    }
+
+    if (pkt.type == PK_HELLO) {
+        uint32_t want;
+        if (s_n.state != ST_HOSTING) {
             return;
         }
-        memcpy(&s_n.peer, from, from_n);
-        s_n.peer_n = from_n;
-        s_n.have_peer = 1;
-        s_n.nonce = get32(b + 5);
-        head(&p, PK_REJECT);
-        if (b[13] != NET_VERSION) {
-            p.b[p.n++] = REJ_VERSION;
-            raw_send(&p);
-            s_n.have_peer = 0;
+        if (!sf_net_rate_limit_allow(&s_n.hello_rl, SDL_GetTicks())) {
             return;
         }
-        if (get32(b + 9) != want) {
-            p.b[p.n++] = REJ_DATA;
-            raw_send(&p);
-            s_n.have_peer = 0;
+        want = compat();
+        if (pkt.u.hello.compat != want) {
+            send_reject_to(from, from_n, pkt.nonce, REJ_DATA);
             return;
         }
-        memcpy(s_n.guest_pad, b + 15, sizeof s_n.guest_pad);
+        if (peer_set((const struct sockaddr *)from, from_n) != 0) {
+            return;
+        }
+        s_n.nonce = pkt.nonce;
+        memcpy(s_n.guest_pad, pkt.u.hello.guest_pad, sizeof s_n.guest_pad);
         memcpy(&s_n.save.Pad_Infor[1], s_n.guest_pad, sizeof s_n.guest_pad);
         say("a player joined");
         begin();
         s_n.last_hello = 0;
+        return;
     }
-    if (!s_n.have_peer || get32(b + 5) != s_n.nonce) {
+
+    if (!s_n.have_peer || pkt.nonce != s_n.nonce || !addr_equal(&s_n.peer, s_n.peer_n, from, from_n)) {
         return; /* another session's, or a stranger's */
     }
-    s_n.last_heard = SDL_GetTicks();
-    switch (type) {
+
+    switch (pkt.type) {
     case PK_WELCOME:
-        if (s_n.state == ST_JOINING && n >= 9 + 2 + (int)sizeof(struct _SAVE_W) + (int)sizeof(SystemDir)) {
-            s_n.delay = b[9];
-            s_n.japanese = b[10];
-            memcpy(&s_n.save, b + 11, sizeof s_n.save);
-            memcpy(&s_n.dir, b + 11 + sizeof s_n.save, sizeof s_n.dir);
+        if (s_n.state == ST_JOINING) {
+            s_n.last_heard = SDL_GetTicks();
+            s_n.delay = (int)pkt.u.welcome.delay;
+            s_n.japanese = (int)pkt.u.welcome.japanese;
+            memcpy(&s_n.save, pkt.u.welcome.save_data, sizeof s_n.save);
+            memcpy(&s_n.dir, pkt.u.welcome.dir_data, sizeof s_n.dir);
             say("joined");
             begin();
         }
         break;
     case PK_REJECT:
         if (s_n.state == ST_JOINING) {
-            int why = n > 9 ? b[9] : 0;
+            uint8_t why = pkt.u.reject.reason;
+            s_n.last_heard = SDL_GetTicks();
             say("%s", why == REJ_VERSION ? "The other machine has another version."
                       : why == REJ_DATA  ? "The other machine has other game data."
                                          : "The other machine said no.");
@@ -792,12 +810,14 @@ static void on_packet(const uint8_t *b, int n, const struct sockaddr_storage *fr
         break;
     case PK_INPUT:
         if (s_n.state == ST_PLAYING) {
+            s_n.last_heard = SDL_GetTicks();
             s_n.heard_input = 1;
-            on_input(b, n);
+            on_input(&pkt.u.input);
         }
         break;
     case PK_BYE:
         if (s_n.state == ST_PLAYING) {
+            s_n.last_heard = SDL_GetTicks();
             end("The other player left the game.");
         }
         break;
@@ -812,7 +832,7 @@ static void receive(void)
     for (;;) {
         struct sockaddr_storage from;
         socklen_t from_n = sizeof from;
-        int n = (int)recvfrom(s_n.s, (char *)b, sizeof b, 0, (struct sockaddr *)&from, &from_n);
+        int n = (int)recvfrom(s_n.s, (char *)b, (int)sizeof b, 0, (struct sockaddr *)&from, &from_n);
         if (n <= 0) {
             break;
         }
@@ -828,32 +848,44 @@ static void receive(void)
 static void send_hello(void)
 {
     Packet p;
-    head(&p, PK_HELLO);
-    put32(p.b + p.n, compat());
-    p.n += 4;
-    p.b[p.n++] = NET_VERSION;
-    p.b[p.n++] = 0;
-    memcpy(p.b + p.n, s_n.guest_pad, sizeof s_n.guest_pad);
-    p.n += (int)sizeof s_n.guest_pad;
-    send_packet(&p);
+    SfNetPacket pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.type = PK_HELLO;
+    pkt.nonce = s_n.nonce;
+    pkt.u.hello.compat = compat();
+    pkt.u.hello.version = NET_VERSION;
+    pkt.u.hello.flags = 0;
+    pkt.u.hello.guest_pad = s_n.guest_pad;
+    pkt.u.hello.guest_pad_len = sizeof s_n.guest_pad;
+    p.n = sf_net_wire_encode(&pkt, p.b, sizeof p.b);
+    if (p.n > 0) {
+        send_packet(&p);
+    }
 }
 
 static void send_welcome(void)
 {
     Packet p;
-    head(&p, PK_WELCOME);
-    p.b[p.n++] = (uint8_t)s_n.delay;
-    p.b[p.n++] = (uint8_t)s_n.japanese;
-    memcpy(p.b + p.n, &s_n.save, sizeof s_n.save);
-    p.n += (int)sizeof s_n.save;
-    memcpy(p.b + p.n, &s_n.dir, sizeof s_n.dir);
-    p.n += (int)sizeof s_n.dir;
-    send_packet(&p);
+    SfNetPacket pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.type = PK_WELCOME;
+    pkt.nonce = s_n.nonce;
+    pkt.u.welcome.delay = (uint8_t)s_n.delay;
+    pkt.u.welcome.japanese = (uint8_t)(s_n.japanese != 0);
+    pkt.u.welcome.save_data = (const uint8_t *)&s_n.save;
+    pkt.u.welcome.save_len = sizeof s_n.save;
+    pkt.u.welcome.dir_data = (const uint8_t *)&s_n.dir;
+    pkt.u.welcome.dir_len = sizeof s_n.dir;
+    p.n = sf_net_wire_encode(&pkt, p.b, sizeof p.b);
+    if (p.n > 0) {
+        send_packet(&p);
+    }
 }
 
 static void send_input(void)
 {
     Packet p;
+    SfNetPacket pkt;
     int first = s_n.local_acked + 1;
     int count = s_n.local_last - s_n.local_acked;
     int settled = s_n.cur < s_n.remote_last ? s_n.cur : s_n.remote_last;
@@ -866,26 +898,28 @@ static void send_input(void)
     if (count < 0) {
         count = 0;
     }
-    head(&p, PK_INPUT);
-    put32(p.b + p.n, (uint32_t)first);
-    p.b[p.n + 4] = (uint8_t)count;
-    p.n += 5;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.type = PK_INPUT;
+    pkt.nonce = s_n.nonce;
+    pkt.u.input.first = (uint32_t)first;
+    pkt.u.input.count = (uint8_t)count;
     for (i = 0; i < count; i++) {
-        pad_put(p.b + p.n, &s_n.local[(first + i) % RING]);
-        p.n += PAD_BYTES;
+        pkt.u.input.pads[i] = s_n.local[(first + i) % RING];
     }
     hf = settled - settled % HASH_EVERY;
     if (hf < 0 || settled - hf >= RING / 2) {
         hf = 0;
     }
-    put32(p.b + p.n, (uint32_t)s_n.remote_last);
-    put32(p.b + p.n + 4, (uint32_t)s_n.cur);
-    put32(p.b + p.n + 8, (uint32_t)hf);
-    put32(p.b + p.n + 12, hf ? s_n.hash[hf % RING] : 0);
-    put32(p.b + p.n + 16, (uint32_t)SDL_GetTicks() | 1);
-    put32(p.b + p.n + 20, s_n.echo);
-    p.n += 24;
-    send_packet(&p);
+    pkt.u.input.ack = (uint32_t)s_n.remote_last;
+    pkt.u.input.frame = (uint32_t)s_n.cur;
+    pkt.u.input.hash_frame = (uint32_t)hf;
+    pkt.u.input.hash_val = hf ? s_n.hash[hf % RING] : 0;
+    pkt.u.input.ts = (uint32_t)SDL_GetTicks() | 1u;
+    pkt.u.input.echo = s_n.echo;
+    p.n = sf_net_wire_encode(&pkt, p.b, sizeof p.b);
+    if (p.n > 0) {
+        send_packet(&p);
+    }
 }
 
 /* ---- the frames ---- */
@@ -899,7 +933,7 @@ static void fuzz_pad(XbGamepad *x)
         uint32_t r;
         s_n.fuzz = s_n.fuzz * 1664525u + 1013904223u;
         r = s_n.fuzz >> 8;
-        pad_neutral(&held);
+        sf_net_pad_neutral(&held);
         held.buttons = (uint16_t)(r & 0xF);
         if (r & 0x10) {
             held.analog[(r >> 5) % 6] = 0xFF;
@@ -924,8 +958,8 @@ int sf_net_pads(XbGamepad *x, int ports)
         memset(&x[i], 0, sizeof x[i]);
     }
     if (f < WALK_END) {
-        pad_neutral(&x[0]);
-        pad_neutral(&x[1]);
+        sf_net_pad_neutral(&x[0]);
+        sf_net_pad_neutral(&x[1]);
         for (i = 0; i < (int)(sizeof k_walk / sizeof k_walk[0]); i++) {
             if (f >= k_walk[i].frame && f < k_walk[i].frame + 6) {
                 x[k_walk[i].port].buttons |= k_walk[i].buttons;
@@ -1060,7 +1094,7 @@ void sf_net_tick(void)
         }
         s_n.resim = 0;
         for (f = s_n.local_last + 1; f <= s_n.cur + s_n.delay; f++) {
-            pad_neutral(&s_n.local[f % RING]);
+            sf_net_pad_neutral(&s_n.local[f % RING]);
         }
         if (s_n.local_last < s_n.cur + s_n.delay) {
             s_n.local_last = s_n.cur + s_n.delay;
