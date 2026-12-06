@@ -51,6 +51,8 @@ These are fixed in the decomp itself, and each fix must leave the i386 code and 
 - `menu_ext.c`: what the port adds to the menus, drawn with the game's pieces (its tone-down, the training menu's red band, its menu font and menu sounds). These are EXIT GAME in place of SELECT GAME (its prompt, and `Reboot_Program` quitting the port) and BUTTON CONFIG's keyboard page (F1). While the page is open the game sees nothing pressed. Also `xb_ToneDownCopy`.
 - `display.c`: the window mode, resolution and aspect ratio behind SCREEN ADJUST's rows, kept in `config/host.sqlite` and written when a row changes. FILTER is the game's own row: OFF, SMOOTH, CRT CURVED or CRT FLAT (`sys_w.screen_mode`), drawn when the picture is shown. CRT FLAT is the curved one with square corners. FILTER and the picture size are written to the system database when they change.
 - `live.c`: the Xbox Live calls the offline game still makes, answered as offline.
+- `net.c`, `net_wire.c`: rollback netplay over UDP using a dual-stack IPv6 socket (`IPV6_V6ONLY=0`, falling back to IPv4) and `getaddrinfo` peer resolution for IPv4, hostnames, and IPv6. `net_wire.c` encodes and validates packets, parses host/port strings, and rate-limits `PK_HELLO` bursts.
+- `touch.c`: Android on-screen touch layout, hit testing, gamepad auto-hide (`SF_TOUCH_AUTOHIDE`), sizing and opacity (`SF_TOUCH_SCALE`, `SF_TOUCH_ALPHA`), L/R toggle (`SF_TOUCH_LR`), and JNI haptic pulses (`SF_TOUCH_HAPTICS`).
 - `zlib.c`, `math.c`, `banks.c`: the game's zlib calls, its D3DX matrix helpers, the sound bank buffers.
 
 The memory manager is `src/game/memman.c`: the decomp's keeps two pointers in a cell header that must fit the 16-byte unit.
@@ -59,7 +61,7 @@ The memory manager is `src/game/memman.c`: the decomp's keeps two pointers in a 
 
 Rollback netcode runs frames again from an earlier one, so the game's state has to be saved and put back whole. `src/port/state.c` does that: the state is the program's writable data (the decomp's globals and the generated stubs' blocks) less the port's own (`sfport_data` and `sfport_bss`: the build renames the port libraries' `.data` and `.bss`, cmake/decomp.cmake), plus the used part of the arena (the game's heaps), plus the music streams' place (`sound.c` saves which file each stream plays, where, and its stem queue, and decodes again on a restore). Port files that define the game's own globals (retail kept them in its platform files: `mpp_w`, `plw`, the work pool's ends in `system.c`, the sound settings in `save.c`) put them in the state with `SF_GAME`; `SF_KEEP` keeps the snapshot's own bookkeeping and the input tape out of it.
 
-`SF_ROLLBACK_TEST=FRAME:K` saves at FRAME, runs K frames, puts the state back and runs them again on the same pads (`input.c`'s tape), comparing the state after each; it names the pages that differ. In a fight the frames come out the same (the snapshot is 43 MB, of which a frame changes about 250 KB, so a rollback layer would save changed pages only); across character select and the loads after it they do not yet, as files and textures are made through the port there. `SF_ROLLBACK_ALL=1` takes the port's state in too and `SF_ROLLBACK_EXTRA=ADDR:LEN,...` given ranges (the link map, `build/sf33rdsxb_game.map`, has each file's; the program's CMake target is still `sf33rdsxb_game`), for finding what else the game reads back.
+`SF_ROLLBACK_TEST=FRAME:K` saves at FRAME, runs K frames, puts the state back and runs them again on the same pads (`input.c`'s tape), comparing the state after each; it names the pages that differ. `src/port/history.c` detects the OS page size at start-up (`sysconf(_SC_PAGESIZE)` on POSIX, `GetSystemInfo().dwPageSize` on Windows, falling back to 4096 bytes) so both 4 KB and 16 KB page devices share the 32 MiB dirty-page pool (`32 MiB / page_size` pages). In a fight the frames come out the same (the snapshot is 43 MB, of which a frame changes about 250 KB, so a rollback layer would save changed pages only); across character select and the loads after it they do not yet, as files and textures are made through the port there. `SF_ROLLBACK_ALL=1` takes the port's state in too and `SF_ROLLBACK_EXTRA=ADDR:LEN,...` given ranges (the link map, `build/sf33rdsxb_game.map`, has each file's; the program's CMake target is still `sf33rdsxb_game`), for finding what else the game reads back.
 
 ## Threads
 
@@ -82,3 +84,11 @@ The game itself runs on one thread, at the CPS-3 refresh (59.599491 Hz, its own 
 ## Frame
 
 `src/port/frame.c` is one frame in the order retail's frame function runs it, without the Live calls. `sf_game_init` is its first-frame branch.
+
+## Testing, sanitizers, and CI
+
+- Portable unit tests (`test_iso_portable`, `test_history`, `test_net_wire`, `test_touch`) build and register with CTest on both Linux and Windows. POSIX-only tests (`test_import`, `test_shaders`, `test_frame`, `test_picture`, `test_adx`, `test_scene`, `test_store`, `test_lobby`) build on Linux.
+- `-DSF_TESTS_ONLY=ON` builds `sf_import`, the unit tests, and optional fuzz targets without SDL3, OpenAL, Vulkan, OpenGL, `glslc`, or the decomp checkout.
+- `-DSF_SANITIZERS=ON` adds `-fsanitize=address,undefined -fno-omit-frame-pointer` to `sf_import`, `sf_render`, `sf_port`, and C test targets while leaving `sf_decomp` uninstrumented.
+- `-DSF_BUILD_FUZZERS=ON` builds `fuzz_xdvdfs`, `fuzz_afs`, `fuzz_xbe`, and `fuzz_net_wire` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the Linux build and test suite, the Clang ASan/UBSan test run, the MinGW-w64 cross-compile check, and 1-second smoke runs for each fuzzer.

@@ -47,7 +47,9 @@ It needs a graphics driver with Vulkan or OpenGL 3.3. The DLLs it uses are in th
 
 1. Download `sf33rdsxb-android-arm64.apk` on the phone and open it; allow installs from that source when Android asks.
 2. Open **3rd Strike** and tap the screen to pick your Xbox disc: an `.iso`, `.zip` or `.7z` (a folder cannot be picked on Android). The game is imported into the app's own storage (`Android/data/io.github.manya3084.sf33rdsxb/files`).
-3. Play with the on-screen controls (the d-pad left, X Y WH over A B BK right, BACK and START at the top), or a USB or Bluetooth gamepad. OPTION → SCREEN ADJUST has ORIENTATION (landscape or portrait, held whichever way the phone turns) and TOUCH PAD (the on-screen controls on or off).
+3. Play with the on-screen controls (the d-pad left, X Y WH over A B BK right, BACK, START, L, and R at the top), or a USB or Bluetooth gamepad. OPTION -> SCREEN ADJUST has ORIENTATION (landscape or portrait, held whichever way the phone turns) and TOUCH PAD (the on-screen controls on or off).
+
+On-screen controls hide when a gamepad is connected (`SF_TOUCH_AUTOHIDE=0` keeps them visible). `SF_TOUCH_LR=0` hides L and R, `SF_TOUCH_SCALE` scales button size (`0.6` to `1.5`), `SF_TOUCH_ALPHA` sets opacity (`0.15` to `1.0`), and `SF_TOUCH_HAPTICS=1` vibrates on button presses.
 
 The game is compiled for arm64 (no emulation). If it ever stops, the next start shows why, and **Copy log** puts the log on the clipboard.
 
@@ -141,7 +143,8 @@ NETWORK in the mode menu plays a versus game with another machine:
 
 - HOST MATCH waits for a player and shows this machine's address on its network. It also announces that game on the local network. Over the internet, the other player needs your public address, and your router must forward UDP port 33133 to this machine. A firewall on this machine has to allow that port, and UDP port 33134 for the announcement.
 - LOBBY lists the games waiting on this network. A joins the one the cursor is on. On a touch screen, a tap on a row joins it.
-- JOIN MATCH calls the address in ADDRESS. On the pad, up and down step a letter, left and right move along, A calls and B rubs out; a keyboard types.
+- JOIN MATCH calls the address in ADDRESS. It accepts IPv4 addresses, hostnames, bare IPv6 addresses (`::1`), and bracketed IPv6 addresses with a port (`[2001:db8::1]:33133`). On the pad, up and down step a letter, left and right move along, A calls and B rubs out; a keyboard types.
+- HOST MATCH binds a dual-stack IPv6 UDP socket (`IPV6_V6ONLY=0`, falling back to IPv4 if IPv6 is unavailable) so both IPv4 and IPv6 peers can join.
 - INPUT DELAY (0 to 6 frames, 2 by default) is how late each player's pad is used. The host's is used for both. Higher leaves more time for the other machine's pad to arrive, so there are fewer rollbacks on a slow line.
 
 Both machines need this version and the same disc imported. A disc imported before 1.2 needs importing again, because netplay uses the retail image the import now writes. The game starts both machines from the same state with the host's GAME OPTION settings; each machine keeps its own screen, sound and keys. It goes straight to the versus character select. The game ends when it goes back to the mode menu, or when a player holds BACK for two seconds, and each machine returns to its title.
@@ -189,7 +192,13 @@ cmake --build build-win
 
 `SF_WIN_SYSROOT` is a MinGW-w64 root with SDL3, OpenAL, libarchive, zlib and the Vulkan loader (the MSYS2 `mingw-w64-x86_64-*` packages, unpacked). The DLLs the exe needs go next to it.
 
-The Linux release package is built by [.github/workflows/linux.yml](.github/workflows/linux.yml) on Ubuntu 24.04.
+The Linux release package is built by [.github/workflows/linux.yml](.github/workflows/linux.yml) on Ubuntu 24.04. Every push and pull request runs [.github/workflows/ci.yml](.github/workflows/ci.yml) (Linux build and tests, Clang ASan/UBSan tests, MinGW-w64 Windows cross-compile check, and libFuzzer smoke runs).
+
+Optional CMake flags for testing and instrumentation:
+
+- `-DSF_TESTS_ONLY=ON`: builds `sf_import`, portable unit tests, and fuzzers without SDL3, OpenAL, Vulkan, OpenGL, `glslc`, or `3s-decomp-ogxb`.
+- `-DSF_SANITIZERS=ON`: enables AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer`) on `sf_import`, the runtime libraries, and C test targets while leaving `sf_decomp` uninstrumented.
+- `-DSF_BUILD_FUZZERS=ON`: builds `fuzz_xdvdfs`, `fuzz_afs`, `fuzz_xbe`, and `fuzz_net_wire` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
 
 For Android (arm64), with the Android SDK and NDK r30:
 
