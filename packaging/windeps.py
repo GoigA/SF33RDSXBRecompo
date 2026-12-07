@@ -10,8 +10,9 @@ system = {'kernel32.dll','user32.dll','gdi32.dll','msvcrt.dll','advapi32.dll','s
           'msvcp_win.dll','api-ms-win-crt-runtime-l1-1-0.dll','powrprof.dll','iphlpapi.dll','dbghelp.dll','winhttp.dll',
           'mfplat.dll','mf.dll','mfreadwrite.dll','ksuser.dll','propsys.dll','gameinput.dll','combase.dll'}
 need = []
+objdump_bin = shutil.which('x86_64-w64-mingw32-objdump') or shutil.which('objdump') or 'objdump'
 def deps(f):
-    txt = subprocess.run(['x86_64-w64-mingw32-objdump', '-p', f], capture_output=True, text=True).stdout
+    txt = subprocess.run([objdump_bin, '-p', f], capture_output=True, text=True).stdout
     return [l.split(':',1)[1].strip() for l in txt.splitlines() if 'DLL Name:' in l]
 todo = list(exes)
 while todo:

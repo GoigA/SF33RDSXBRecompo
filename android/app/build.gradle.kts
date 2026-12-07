@@ -18,16 +18,21 @@ val signing = providers.gradleProperty("signing").orNull?.let { path ->
     Properties().apply { File(path).inputStream().use { load(it) } }
 }
 
+val appVersionName = providers.gradleProperty("versionName").orNull ?: "1.22"
+val appVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 122
+val appCompileSdk = providers.gradleProperty("compileSdk").orNull?.toIntOrNull() ?: 37
+val appNdkVersion = providers.gradleProperty("ndkVersion").orNull ?: "30.0.16248370"
+
 android {
     namespace = "io.github.manya3084.sf33rdsxb"
-    compileSdk = 37
-    ndkVersion = "30.0.16248370"
+    compileSdk = appCompileSdk
+    ndkVersion = appNdkVersion
     defaultConfig {
-        applicationId = "io.github.manya3084.sf33rdsxb"
+        applicationId = "io.github.goiga.sf33rdsxb"
         minSdk = 26
-        targetSdk = 37
-        versionCode = 121
-        versionName = "1.21"
+        targetSdk = appCompileSdk
+        versionCode = appVersionCode
+        versionName = appVersionName
         ndk {
             abiFilters += "arm64-v8a"
         }

@@ -2,6 +2,18 @@
 
 Native port of Street Fighter III: 3rd Strike, built from the Xbox version, for Linux and Windows (x86-64) and Android (arm64).
 
+This repository is a continued community fork at [GoigA/SF33RDSXBRecompo](https://github.com/GoigA/SF33RDSXBRecompo), based on Anthony Maniatopoulos's original [Manya3084/SF33RDSXBRecompo](https://github.com/Manya3084/SF33RDSXBRecompo) and [3s-decomp-ogxb](https://github.com/Manya3084/3s-decomp-ogxb).
+
+What this fork adds on top of upstream v1.21:
+
+- XDVDFS import support for repacked XISO images whose directory tables are not padded to 2048-byte sector multiples
+- 64-bit Windows disc I/O (`sf_file_size` and `sf_pread64`), Windows path support in `sf_mkdir_p` and `sf_rm_rf`, and 16 MiB progress updates for large copies
+- Android import file descriptor error handling and cleanup (`s_doc_fd`)
+- Runtime OS page size detection in `src/port/history.c` for Android 15/16 devices with 16 KB pages
+- Customizable Android touch controls with L/R triggers, gamepad auto-hide, scaling, opacity, and haptics
+- Dual-stack IPv6 netplay (`IPV6_V6ONLY=0`) with strict UDP packet validation and `PK_HELLO` rate limiting
+- Automated Linux, Windows, and Android release builds plus PR CI with ASan/UBSan and libFuzzer harnesses
+
 ![The title screen](docs/images/title.png)
 
 The game logic is the C of [3s-decomp-ogxb](https://github.com/Manya3084/3s-decomp-ogxb), compiled for x86-64. Everything the Xbox provided under it is written natively here: SDL3 for the window, input and timing, a Vulkan renderer for the game's draws (OpenGL 3.3 where Vulkan is missing), OpenAL for sound, plain files for the disc archive, and SQLite for the saves. No Xbox code is built. There is no Xbox heap, XDK, xboxkrnl, D3D8, CRI middleware, XACT or XOnline dependency. The XBE is read once, at import, for the sound effects' cue tables; nothing from the disc is in this repository. [docs/porting.md](docs/porting.md) describes how the pieces fit.
@@ -25,7 +37,7 @@ Working:
 
 ## Download
 
-The [releases](https://github.com/Manya3084/SF33RDSXBRecompo/releases) have a Windows, a Linux and an Android package. None has any game data: the game imports your own Xbox disc the first time it starts (see [Running](#running)).
+The [releases](https://github.com/GoigA/SF33RDSXBRecompo/releases) have a Windows, a Linux and an Android package. None has any game data: the game imports your own Xbox disc the first time it starts (see [Running](#running)).
 
 **Windows** (64-bit Windows 10 or 11):
 
@@ -46,7 +58,7 @@ It needs a graphics driver with Vulkan or OpenGL 3.3. The DLLs it uses are in th
 **Android** (arm64, Android 8.0 or newer, with Vulkan):
 
 1. Download `sf33rdsxb-android-arm64.apk` on the phone and open it; allow installs from that source when Android asks.
-2. Open **3rd Strike** and tap the screen to pick your Xbox disc: an `.iso`, `.zip` or `.7z` (a folder cannot be picked on Android). The game is imported into the app's own storage (`Android/data/io.github.manya3084.sf33rdsxb/files`).
+2. Open **3rd Strike** and tap the screen to pick your Xbox disc: an `.iso`, `.zip` or `.7z` (a folder cannot be picked on Android). The game is imported into the app's own storage (`Android/data/io.github.goiga.sf33rdsxb/files`).
 3. Play with the on-screen controls (the d-pad left, X Y WH over A B BK right, BACK, START, L, and R at the top), or a USB or Bluetooth gamepad. OPTION -> SCREEN ADJUST has ORIENTATION (landscape or portrait, held whichever way the phone turns) and TOUCH PAD (the on-screen controls on or off).
 
 On-screen controls hide when a gamepad is connected (`SF_TOUCH_AUTOHIDE=0` keeps them visible). `SF_TOUCH_LR=0` hides L and R, `SF_TOUCH_SCALE` scales button size (`0.6` to `1.5`), `SF_TOUCH_ALPHA` sets opacity (`0.15` to `1.0`), and `SF_TOUCH_HAPTICS=1` vibrates on button presses.

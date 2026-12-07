@@ -1,5 +1,5 @@
 SF33RDSXBRecompo: Street Fighter III: 3rd Strike (Xbox), native x86-64
-https://github.com/Manya3084/SF33RDSXBRecompo
+https://github.com/GoigA/SF33RDSXBRecompo (fork of https://github.com/Manya3084/SF33RDSXBRecompo)
 
 This package has no game data. You need your own copy of the Xbox disc.
 

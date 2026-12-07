@@ -1,0 +1,208 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: SF33RDSXBRecompo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Manya3084/3s-decomp-ogxb
+          ref: xbox-port-data
+          path: 3s-decomp-ogxb
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 glslc patchelf p7zip-full \
+            libopenal-dev libvulkan-dev libarchive-dev zlib1g-dev libgl-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev \
+            libdrm-dev libgbm-dev libdbus-1-dev libibus-1.0-dev libudev-dev
+
+      - name: Build SDL3
+        run: |
+          git clone --depth 1 --branch release-3.4.18 https://github.com/libsdl-org/SDL.git sdl
+          cmake -S sdl -B sdl/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PWD/sdl-root \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+          cmake --build sdl/build
+          cmake --install sdl/build
+
+      - name: Build and test
+        run: |
+          cmake -S SF33RDSXBRecompo -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=$PWD/sdl-root -DSF_DECOMP_DIR=$PWD/3s-decomp-ogxb
+          cmake --build build
+          ctest --test-dir build --output-on-failure -E shaders
+
+      - name: Package Linux archive
+        run: |
+          name=sf33rdsxb-linux-x86_64
+          mkdir -p "$name/lib"
+          cp build/sf33rdsxb "$name/"
+          cp -L sdl-root/lib/libSDL3.so.0 "$name/lib/"
+          patchelf --set-rpath '$ORIGIN/lib' "$name/sf33rdsxb"
+          cp SF33RDSXBRecompo/LICENSE "$name/"
+          cp sdl/LICENSE.txt "$name/lib/LICENSE-SDL3.txt"
+          cp SF33RDSXBRecompo/packaging/README-linux.txt "$name/README.txt"
+          echo "decomp $(git -C 3s-decomp-ogxb rev-parse HEAD)" > "$name/BUILD.txt"
+          echo "port $(git -C SF33RDSXBRecompo rev-parse HEAD)" >> "$name/BUILD.txt"
+          tar czf "$name.tar.gz" "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33rdsxb-linux-x86_64
+          path: sf33rdsxb-linux-x86_64.tar.gz
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: SF33RDSXBRecompo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Manya3084/3s-decomp-ogxb
+          ref: xbox-port-data
+          path: 3s-decomp-ogxb
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-shaderc
+            mingw-w64-x86_64-SDL3
+            mingw-w64-x86_64-openal
+            mingw-w64-x86_64-vulkan-loader
+            mingw-w64-x86_64-libarchive
+            mingw-w64-x86_64-zlib
+            mingw-w64-x86_64-pkgconf
+            patch
+
+      - name: Build and test Windows binary
+        run: |
+          SYSROOT=$(cygpath -m /mingw64)
+          DECOMP=$(cygpath -m "$PWD/3s-decomp-ogxb")
+          SRC=$(cygpath -m "$PWD/SF33RDSXBRecompo")
+          cmake -S "$SRC" -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSF_WIN_SYSROOT="$SYSROOT" -DSF_DECOMP_DIR="$DECOMP" \
+            -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64"
+          cmake --build build-win
+          ctest --test-dir build-win --output-on-failure
+
+      - name: Package Windows zip
+        run: |
+          name=sf33rdsxb-windows-x86_64
+          mkdir -p "$name"
+          cp build-win/sf33rdsxb.exe "$name/"
+          python3 SF33RDSXBRecompo/packaging/windeps.py "$(cygpath -m /mingw64/bin)" "$name" "$name/sf33rdsxb.exe"
+          cp SF33RDSXBRecompo/LICENSE "$name/"
+          cp SF33RDSXBRecompo/packaging/README-windows.txt "$name/README.txt"
+          echo "decomp $(git -C 3s-decomp-ogxb rev-parse HEAD)" > "$name/BUILD.txt"
+          echo "port $(git -C SF33RDSXBRecompo rev-parse HEAD)" >> "$name/BUILD.txt"
+          cmake -E tar cf "$name.zip" --format=zip "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33rdsxb-windows-x86_64
+          path: sf33rdsxb-windows-x86_64.zip
+
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: SF33RDSXBRecompo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Manya3084/3s-decomp-ogxb
+          ref: xbox-port-data
+          path: 3s-decomp-ogxb
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install host tools and Android SDK/NDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 git
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          PLAT=$( "$SDKMANAGER" --list | grep -oE 'platforms;android-[0-9]+' | sort -uV | grep -E 'android-37$' | head -n1 || true )
+          if [ -z "$PLAT" ]; then
+            PLAT=$( "$SDKMANAGER" --list | grep -oE 'platforms;android-[0-9]+' | sort -uV | tail -n1 )
+          fi
+          NDK_PKG=$( "$SDKMANAGER" --list | grep -oE 'ndk;30\.0\.[0-9]+' | sort -uV | tail -n1 || true )
+          if [ -z "$NDK_PKG" ]; then
+            NDK_PKG=$( "$SDKMANAGER" --list | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -uV | tail -n1 )
+          fi
+          echo "Using $PLAT and $NDK_PKG"
+          "$SDKMANAGER" "$PLAT" "$NDK_PKG" "build-tools;35.0.0" || "$SDKMANAGER" "$PLAT" "$NDK_PKG"
+          PLAT_VER="${PLAT#platforms;android-}"
+          NDK_VER="${NDK_PKG#ndk;}"
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VER" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_compileSdk=$PLAT_VER" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_ndkVersion=$NDK_VER" >> "$GITHUB_ENV"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [[ "${GITHUB_REF_NAME:-}" =~ ^v([0-9]+)\.([0-9]+)$ ]]; then
+            VER="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}"
+            CODE=$((BASH_REMATCH[1] * 100 + BASH_REMATCH[2]))
+            echo "ORG_GRADLE_PROJECT_versionName=$VER" >> "$GITHUB_ENV"
+            echo "ORG_GRADLE_PROJECT_versionCode=$CODE" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Android APK
+        run: |
+          SF_DECOMP_DIR="$PWD/3s-decomp-ogxb" SF33RDSXBRecompo/android/build.sh release
+          cp SF33RDSXBRecompo/android/app/build/outputs/apk/release/*.apk sf33rdsxb-android-arm64.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33rdsxb-android-arm64
+          path: sf33rdsxb-android-arm64.apk
+
+  publish:
+    needs: [linux, windows, android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+
+      - name: Generate checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p out
+          cp dist/sf33rdsxb-linux-x86_64/sf33rdsxb-linux-x86_64.tar.gz out/
+          cp dist/sf33rdsxb-windows-x86_64/sf33rdsxb-windows-x86_64.zip out/
+          cp dist/sf33rdsxb-android-arm64/sf33rdsxb-android-arm64.apk out/
+          (cd out && sha256sum sf33rdsxb-linux-x86_64.tar.gz sf33rdsxb-windows-x86_64.zip sf33rdsxb-android-arm64.apk > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
