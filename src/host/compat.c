@@ -2,6 +2,8 @@
 
 #include "host/compat.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -52,3 +54,43 @@ long sf_pread(int fd, void *buf, size_t n, long long off)
     return (long)got;
 }
 #endif
+
+int64_t sf_file_size(int fd)
+{
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+#ifdef _WIN32
+    return (int64_t)_filelengthi64(fd);
+#else
+    {
+        off_t cur = lseek(fd, 0, SEEK_CUR);
+        off_t end = lseek(fd, 0, SEEK_END);
+        if (cur >= 0) {
+            (void)lseek(fd, cur, SEEK_SET);
+        }
+        return (int64_t)end;
+    }
+#endif
+}
+
+int64_t sf_pread64(int fd, void *buf, size_t n, uint64_t off)
+{
+    if (off > (uint64_t)INT64_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+#ifdef _WIN32
+    {
+        size_t chunk = n > 0x7FFFFFFFu ? 0x7FFFFFFFu : n;
+        return (int64_t)sf_pread(fd, buf, chunk, (long long)off);
+    }
+#else
+    if ((uint64_t)(off_t)off != off) {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    return (int64_t)pread(fd, buf, n, (off_t)off);
+#endif
+}

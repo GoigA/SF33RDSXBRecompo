@@ -5,6 +5,8 @@
  * differently. On Linux this is the fsync wrapper. */
 
 #include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -18,6 +20,10 @@
  * descriptor of its own, at the start. */
 int sf_open_source(const char *path);
 int sf_stat_source(const char *path, struct stat *st);
+
+/* 64-bit file size and positioned read so >2 GiB images work on Windows. */
+int64_t sf_file_size(int fd);
+int64_t sf_pread64(int fd, void *buf, size_t n, uint64_t off);
 
 #ifdef _WIN32
 #include <direct.h>

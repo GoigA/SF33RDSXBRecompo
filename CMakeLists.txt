@@ -107,6 +107,14 @@ if(LIBARCHIVE_FOUND)
 endif()
 
 
+if(NOT ANDROID)
+enable_testing()
+add_executable(test_iso_portable tests/test_iso_portable.c)
+target_include_directories(test_iso_portable PRIVATE src)
+target_link_libraries(test_iso_portable PRIVATE sf_import)
+add_test(NAME iso_portable COMMAND test_iso_portable)
+endif()
+
 # The tests run where they are built (they spawn tools and write temp
 # trees the POSIX way); a cross build for Windows or Android leaves them out.
 if(NOT WIN32 AND NOT ANDROID)
