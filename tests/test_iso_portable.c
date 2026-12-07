@@ -68,12 +68,26 @@ static const char *get_tmp_root(void)
     return (t && t[0]) ? t : ".";
 }
 
-static int path_join(char *out, size_t n, const char *a, const char *b)
+static int path_join_sep(char *out, size_t n, const char *a, const char *b, char sep)
 {
     size_t alen = strlen(a);
+    size_t blen = strlen(b);
     int has_sep = alen > 0 && (a[alen - 1] == '/' || a[alen - 1] == '\\');
-    int wrote = has_sep ? snprintf(out, n, "%s%s", a, b) : snprintf(out, n, "%s/%s", a, b);
-    return (wrote < 0 || (size_t)wrote >= n) ? -1 : 0;
+    size_t need = alen + (has_sep ? 0u : 1u) + blen + 1u;
+    if (need > n) {
+        return -1;
+    }
+    memcpy(out, a, alen);
+    if (!has_sep) {
+        out[alen++] = sep;
+    }
+    memcpy(out + alen, b, blen + 1u);
+    return 0;
+}
+
+static int path_join(char *out, size_t n, const char *a, const char *b)
+{
+    return path_join_sep(out, n, a, b, '/');
 }
 
 static int write_bytes(const char *path, const void *data, size_t n)
@@ -372,11 +386,13 @@ static void test_mkdir_and_rm_rf(const char *base_dir)
 #ifdef _WIN32
     {
         char back[4096];
-        snprintf(back, sizeof back, "%s\\win_nested\\x\\y\\z", base_dir);
+        expect(path_join_sep(back, sizeof back, base_dir, "win_nested\\x\\y\\z", '\\') == 0,
+               "join nested backslash path");
         expect(sf_mkdir_p(back, err, sizeof err) == 0, "sf_mkdir_p creates nested backslash dirs");
         expect(stat(back, &st) == 0 && S_ISDIR(st.st_mode), "nested backslash directory exists");
 
-        snprintf(back, sizeof back, "%s\\win_mixed/p\\q", base_dir);
+        expect(path_join_sep(back, sizeof back, base_dir, "win_mixed/p\\q", '\\') == 0,
+               "join mixed separator path");
         expect(sf_mkdir_p(back, err, sizeof err) == 0, "sf_mkdir_p handles mixed separators");
         expect(stat(back, &st) == 0 && S_ISDIR(st.st_mode), "mixed separator directory exists");
     }
@@ -395,10 +411,13 @@ static void test_mkdir_and_rm_rf(const char *base_dir)
     {
         char win_tmp[4096];
         char win_sub[4096];
-        snprintf(win_tmp, sizeof win_tmp, "%s\\win_work\\data\\.import-tmp", base_dir);
-        snprintf(win_sub, sizeof win_sub, "%s\\sub", win_tmp);
+        expect(path_join_sep(win_tmp, sizeof win_tmp, base_dir, "win_work\\data\\.import-tmp", '\\') == 0,
+               "join backslash .import-tmp path");
+        expect(path_join_sep(win_sub, sizeof win_sub, win_tmp, "sub", '\\') == 0,
+               "join backslash .import-tmp subdir");
         expect(sf_mkdir_p(win_sub, err, sizeof err) == 0, "create backslash .import-tmp subdir");
-        snprintf(file_path, sizeof file_path, "%s\\disc.iso", win_sub);
+        expect(path_join_sep(file_path, sizeof file_path, win_sub, "disc.iso", '\\') == 0,
+               "join backslash .import-tmp file");
         expect(write_bytes(file_path, "ISO!", 4) == 0, "write backslash .import-tmp file");
         expect(sf_rm_rf(win_tmp) == 0, "sf_rm_rf removes backslash .import-tmp folder");
         expect(stat(win_tmp, &st) != 0, "backslash .import-tmp folder is gone");
