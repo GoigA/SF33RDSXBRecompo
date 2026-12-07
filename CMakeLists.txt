@@ -22,74 +22,87 @@ if(ANDROID)
 endif()
 add_compile_definitions(_GNU_SOURCE)
 
-find_package(SDL3 REQUIRED)
-find_package(OpenAL REQUIRED)
-find_package(Vulkan REQUIRED)
-if(NOT ANDROID)
-    find_package(OpenGL REQUIRED)
-endif()
-find_package(ZLIB REQUIRED)
-find_package(PkgConfig REQUIRED)
-if(ANDROID)
-    # android/build-deps.sh's static libarchive and liblzma, in SF_ANDROID_PREFIX
-    set(SF_ANDROID_PREFIX "" CACHE PATH "android/build-deps.sh's prefix")
-    add_library(PkgConfig::LIBARCHIVE INTERFACE IMPORTED)
-    set_target_properties(PkgConfig::LIBARCHIVE PROPERTIES
-        INTERFACE_INCLUDE_DIRECTORIES "${SF_ANDROID_PREFIX}/include"
-        INTERFACE_LINK_LIBRARIES "${SF_ANDROID_PREFIX}/lib/libarchive.a;${SF_ANDROID_PREFIX}/lib/liblzma.a;ZLIB::ZLIB")
-    set(LIBARCHIVE_FOUND TRUE)
-else()
-    pkg_check_modules(LIBARCHIVE IMPORTED_TARGET libarchive)
-endif()
-
 option(SF_USE_MIMALLOC "Use mimalloc for sf_alloc" OFF)
+option(SF_TESTS_ONLY "Build only sf_import, unit tests, and fuzzers" OFF)
+option(SF_SANITIZERS "Enable ASan and UBSan" OFF)
+option(SF_BUILD_FUZZERS "Build libFuzzer targets" OFF)
 
-# Shaders: GLSL compiled to SPIR-V at build time and kept as C arrays.
-find_program(GLSLC glslc REQUIRED)
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(SF_GEN "${CMAKE_BINARY_DIR}/gen")
-set(SF_SHADER_HEADERS "")
-foreach(sh scene.vert scene.frag show.vert show.frag copy.frag ui.vert ui.frag)
-    string(REPLACE "." "_" n "${sh}")
-    add_custom_command(OUTPUT "${SF_GEN}/render/${n}_spv.h"
+if(NOT SF_TESTS_ONLY)
+    find_package(SDL3 REQUIRED)
+    find_package(OpenAL REQUIRED)
+    find_package(Vulkan REQUIRED)
+    if(NOT ANDROID)
+        find_package(OpenGL REQUIRED)
+    endif()
+    find_package(ZLIB REQUIRED)
+    find_package(PkgConfig REQUIRED)
+    if(ANDROID)
+        # android/build-deps.sh's static libarchive and liblzma, in SF_ANDROID_PREFIX
+        set(SF_ANDROID_PREFIX "" CACHE PATH "android/build-deps.sh's prefix")
+        add_library(PkgConfig::LIBARCHIVE INTERFACE IMPORTED)
+        set_target_properties(PkgConfig::LIBARCHIVE PROPERTIES
+            INTERFACE_INCLUDE_DIRECTORIES "${SF_ANDROID_PREFIX}/include"
+            INTERFACE_LINK_LIBRARIES "${SF_ANDROID_PREFIX}/lib/libarchive.a;${SF_ANDROID_PREFIX}/lib/liblzma.a;ZLIB::ZLIB")
+        set(LIBARCHIVE_FOUND TRUE)
+    else()
+        pkg_check_modules(LIBARCHIVE IMPORTED_TARGET libarchive)
+    endif()
+
+    # Shaders: GLSL compiled to SPIR-V at build time and kept as C arrays.
+    find_program(GLSLC glslc REQUIRED)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(SF_GEN "${CMAKE_BINARY_DIR}/gen")
+    set(SF_SHADER_HEADERS "")
+    foreach(sh scene.vert scene.frag show.vert show.frag copy.frag ui.vert ui.frag)
+        string(REPLACE "." "_" n "${sh}")
+        add_custom_command(OUTPUT "${SF_GEN}/render/${n}_spv.h"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${SF_GEN}/render"
+            COMMAND ${GLSLC} --target-env=vulkan1.0 -O "${CMAKE_SOURCE_DIR}/shaders/${sh}" -o "${SF_GEN}/render/${n}.spv"
+            COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/spv2h.py" "${SF_GEN}/render/${n}.spv"
+                "${SF_GEN}/render/${n}_spv.h" "sf_${n}_spv"
+            DEPENDS "${CMAKE_SOURCE_DIR}/shaders/${sh}" "${CMAKE_SOURCE_DIR}/tools/spv2h.py"
+            COMMENT "Shader ${sh}")
+        list(APPEND SF_SHADER_HEADERS "${SF_GEN}/render/${n}_spv.h")
+    endforeach()
+    # the scene shader again with one texture bound per batch, for a GPU that
+    # cannot index an array of textures (src/render/scene.c)
+    add_custom_command(OUTPUT "${SF_GEN}/render/scene1_frag_spv.h"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${SF_GEN}/render"
-        COMMAND ${GLSLC} --target-env=vulkan1.0 -O "${CMAKE_SOURCE_DIR}/shaders/${sh}" -o "${SF_GEN}/render/${n}.spv"
-        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/spv2h.py" "${SF_GEN}/render/${n}.spv"
-            "${SF_GEN}/render/${n}_spv.h" "sf_${n}_spv"
-        DEPENDS "${CMAKE_SOURCE_DIR}/shaders/${sh}" "${CMAKE_SOURCE_DIR}/tools/spv2h.py"
-        COMMENT "Shader ${sh}")
-    list(APPEND SF_SHADER_HEADERS "${SF_GEN}/render/${n}_spv.h")
-endforeach()
-# the scene shader again with one texture bound per batch, for a GPU that
-# cannot index an array of textures (src/render/scene.c)
-add_custom_command(OUTPUT "${SF_GEN}/render/scene1_frag_spv.h"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${SF_GEN}/render"
-    COMMAND ${GLSLC} --target-env=vulkan1.0 -O -DSF_ONE_TEX "${CMAKE_SOURCE_DIR}/shaders/scene.frag"
-        -o "${SF_GEN}/render/scene1_frag.spv"
-    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/spv2h.py" "${SF_GEN}/render/scene1_frag.spv"
-        "${SF_GEN}/render/scene1_frag_spv.h" "sf_scene1_frag_spv"
-    DEPENDS "${CMAKE_SOURCE_DIR}/shaders/scene.frag" "${CMAKE_SOURCE_DIR}/tools/spv2h.py"
-    COMMENT "Shader scene.frag (one texture)")
-list(APPEND SF_SHADER_HEADERS "${SF_GEN}/render/scene1_frag_spv.h")
+        COMMAND ${GLSLC} --target-env=vulkan1.0 -O -DSF_ONE_TEX "${CMAKE_SOURCE_DIR}/shaders/scene.frag"
+            -o "${SF_GEN}/render/scene1_frag.spv"
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/spv2h.py" "${SF_GEN}/render/scene1_frag.spv"
+            "${SF_GEN}/render/scene1_frag_spv.h" "sf_scene1_frag_spv"
+        DEPENDS "${CMAKE_SOURCE_DIR}/shaders/scene.frag" "${CMAKE_SOURCE_DIR}/tools/spv2h.py"
+        COMMENT "Shader scene.frag (one texture)")
+    list(APPEND SF_SHADER_HEADERS "${SF_GEN}/render/scene1_frag_spv.h")
 
-if(ANDROID)
-    set(SF_GL_SOURCES src/render/gl_none.c)
+    if(ANDROID)
+        set(SF_GL_SOURCES src/render/gl_none.c)
+    else()
+        set(SF_GL_SOURCES src/render/gl.c src/render/glscene.c)
+    endif()
+    add_library(sf_render STATIC
+        src/render/renderer.c
+        src/render/vulkan.c
+        ${SF_GL_SOURCES}
+        src/render/scene.c
+        ${SF_SHADER_HEADERS}
+    )
+    target_include_directories(sf_render PUBLIC src "${SF_GEN}")
+    target_link_libraries(sf_render PUBLIC SDL3::SDL3 Vulkan::Vulkan)
+    if(ANDROID)
+        target_compile_definitions(sf_render PUBLIC SF_NO_GL)
+    else()
+        target_link_libraries(sf_render PUBLIC OpenGL::GL)
+    endif()
 else()
-    set(SF_GL_SOURCES src/render/gl.c src/render/glscene.c)
-endif()
-add_library(sf_render STATIC
-    src/render/renderer.c
-    src/render/vulkan.c
-    ${SF_GL_SOURCES}
-    src/render/scene.c
-    ${SF_SHADER_HEADERS}
-)
-target_include_directories(sf_render PUBLIC src "${SF_GEN}")
-target_link_libraries(sf_render PUBLIC SDL3::SDL3 Vulkan::Vulkan)
-if(ANDROID)
-    target_compile_definitions(sf_render PUBLIC SF_NO_GL)
-else()
-    target_link_libraries(sf_render PUBLIC OpenGL::GL)
+    find_package(ZLIB QUIET)
+    if(NOT ANDROID AND (NOT WIN32 OR SF_WIN_SYSROOT))
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(LIBARCHIVE IMPORTED_TARGET libarchive)
+        endif()
+    endif()
 endif()
 
 add_library(sf_import STATIC
@@ -104,39 +117,103 @@ target_include_directories(sf_import PUBLIC src)
 if(LIBARCHIVE_FOUND)
     target_compile_definitions(sf_import PUBLIC SF_HAVE_LIBARCHIVE)
     target_link_libraries(sf_import PUBLIC PkgConfig::LIBARCHIVE)
+else()
+    set_source_files_properties(src/iso/archive.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-function")
 endif()
 
+set(_sf_san_targets sf_import)
+if(TARGET sf_render)
+    list(APPEND _sf_san_targets sf_render)
+endif()
 
 # The tests run where they are built (they spawn tools and write temp
 # trees the POSIX way); a cross build for Windows or Android leaves them out.
 if(NOT WIN32 AND NOT ANDROID)
-add_executable(test_import tests/test_import.c)
-target_include_directories(test_import PRIVATE src)
-target_link_libraries(test_import PRIVATE sf_import)
-target_compile_definitions(test_import PRIVATE SF_SHADER_TOOL="${CMAKE_SOURCE_DIR}/tools/spirv.py")
+    enable_testing()
 
-add_executable(test_shaders tests/test_shaders.c src/render/nv2a.c)
-target_include_directories(test_shaders PRIVATE src)
-target_link_libraries(test_shaders PRIVATE SDL3::SDL3 Vulkan::Vulkan OpenGL::GL)
-target_compile_definitions(test_shaders PRIVATE SF_SHADER_TOOL="${CMAKE_SOURCE_DIR}/tools/spirv.py")
+    if(LIBARCHIVE_FOUND)
+        add_executable(test_import tests/test_import.c)
+        target_include_directories(test_import PRIVATE src)
+        target_link_libraries(test_import PRIVATE sf_import)
+        target_compile_definitions(test_import PRIVATE SF_SHADER_TOOL="${CMAKE_SOURCE_DIR}/tools/spirv.py")
+        add_test(NAME import COMMAND test_import)
+        list(APPEND _sf_san_targets test_import)
+    endif()
 
-enable_testing()
-add_executable(test_frame tests/test_frame.c src/game/task.c src/game/memman.c src/game/opening.c src/mem/heap.c)
-target_include_directories(test_frame PRIVATE src)
+    if(NOT SF_TESTS_ONLY)
+        add_executable(test_shaders tests/test_shaders.c src/render/nv2a.c)
+        target_include_directories(test_shaders PRIVATE src)
+        target_link_libraries(test_shaders PRIVATE SDL3::SDL3 Vulkan::Vulkan OpenGL::GL)
+        target_compile_definitions(test_shaders PRIVATE SF_SHADER_TOOL="${CMAKE_SOURCE_DIR}/tools/spirv.py")
+        add_test(NAME shaders COMMAND test_shaders)
+        list(APPEND _sf_san_targets test_shaders)
+    endif()
 
-add_executable(test_picture tests/test_picture.c src/game/fs.c src/game/ppg.c src/game/title.c src/game/pieces.c src/mem/heap.c)
-target_include_directories(test_picture PRIVATE src)
-target_link_libraries(test_picture PRIVATE ZLIB::ZLIB)
+    add_executable(test_frame tests/test_frame.c src/game/task.c src/game/memman.c src/game/opening.c src/mem/heap.c)
+    target_include_directories(test_frame PRIVATE src)
+    add_test(NAME frame COMMAND test_frame)
+    list(APPEND _sf_san_targets test_frame)
 
-add_executable(test_adx tests/test_adx.c src/game/adx.c src/game/aix.c src/game/fs.c src/game/xwb.c src/game/tracks.c src/mem/heap.c)
-target_include_directories(test_adx PRIVATE src)
-target_link_libraries(test_adx PRIVATE m)
+    if(ZLIB_FOUND)
+        add_executable(test_picture tests/test_picture.c src/game/fs.c src/game/ppg.c src/game/title.c src/game/pieces.c src/mem/heap.c)
+        target_include_directories(test_picture PRIVATE src)
+        target_link_libraries(test_picture PRIVATE ZLIB::ZLIB)
+        add_test(NAME picture COMMAND test_picture)
+        list(APPEND _sf_san_targets test_picture)
+    endif()
 
-add_test(NAME import COMMAND test_import)
-add_test(NAME shaders COMMAND test_shaders)
-add_test(NAME frame COMMAND test_frame)
-add_test(NAME picture COMMAND test_picture)
-add_test(NAME adx COMMAND test_adx)
+    add_executable(test_adx tests/test_adx.c src/game/adx.c src/game/aix.c src/game/fs.c src/game/xwb.c src/game/tracks.c src/mem/heap.c)
+    target_include_directories(test_adx PRIVATE src)
+    target_link_libraries(test_adx PRIVATE m)
+    add_test(NAME adx COMMAND test_adx)
+    list(APPEND _sf_san_targets test_adx)
 endif()
 
-include(cmake/decomp.cmake)
+if(NOT SF_TESTS_ONLY)
+    include(cmake/decomp.cmake)
+    foreach(_t sf_port sf_gfx sf33rdsxb_game test_scene test_store test_lobby)
+        if(TARGET ${_t})
+            list(APPEND _sf_san_targets ${_t})
+        endif()
+    endforeach()
+endif()
+
+if(SF_BUILD_FUZZERS AND NOT MSVC AND NOT ANDROID)
+    add_executable(fuzz_xdvdfs tests/fuzz/fuzz_xdvdfs.c)
+    target_include_directories(fuzz_xdvdfs PRIVATE src)
+    target_link_libraries(fuzz_xdvdfs PRIVATE sf_import)
+
+    add_executable(fuzz_afs tests/fuzz/fuzz_afs.c)
+    target_include_directories(fuzz_afs PRIVATE src)
+    target_link_libraries(fuzz_afs PRIVATE sf_import)
+
+    add_executable(fuzz_xbe tests/fuzz/fuzz_xbe.c)
+    target_include_directories(fuzz_xbe PRIVATE src)
+    target_link_libraries(fuzz_xbe PRIVATE sf_import)
+
+    foreach(_f fuzz_xdvdfs fuzz_afs fuzz_xbe)
+        target_compile_options(${_f} PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer)
+        target_link_options(${_f} PRIVATE -fsanitize=fuzzer,address,undefined)
+    endforeach()
+
+    if(NOT SF_SANITIZERS)
+        target_compile_options(sf_import PRIVATE -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+        target_link_options(sf_import INTERFACE -fsanitize=address,undefined)
+    endif()
+endif()
+
+if(SF_SANITIZERS AND NOT MSVC AND NOT ANDROID)
+    foreach(_t IN LISTS _sf_san_targets)
+        get_target_property(_type ${_t} TYPE)
+        if(_t STREQUAL "sf_import" AND SF_BUILD_FUZZERS)
+            target_compile_options(${_t} PRIVATE -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+        else()
+            target_compile_options(${_t} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        if(_type STREQUAL "STATIC_LIBRARY")
+            target_link_options(${_t} INTERFACE -fsanitize=address,undefined)
+        else()
+            target_link_options(${_t} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endforeach()
+endif()

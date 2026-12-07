@@ -189,7 +189,13 @@ cmake --build build-win
 
 `SF_WIN_SYSROOT` is a MinGW-w64 root with SDL3, OpenAL, libarchive, zlib and the Vulkan loader (the MSYS2 `mingw-w64-x86_64-*` packages, unpacked). The DLLs the exe needs go next to it.
 
-The Linux release package is built by [.github/workflows/linux.yml](.github/workflows/linux.yml) on Ubuntu 24.04.
+The Linux release package is built by [.github/workflows/linux.yml](.github/workflows/linux.yml) on Ubuntu 24.04. Every push and pull request runs [.github/workflows/ci.yml](.github/workflows/ci.yml) (Linux build and tests, Clang ASan/UBSan tests, MinGW-w64 Windows cross-compile check, and libFuzzer smoke runs).
+
+Optional CMake flags for testing and instrumentation:
+
+- `-DSF_TESTS_ONLY=ON`: builds `sf_import`, unit tests, and fuzzers without SDL3, OpenAL, Vulkan, OpenGL, `glslc`, or `3s-decomp-ogxb`.
+- `-DSF_SANITIZERS=ON`: enables AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer`) on `sf_import`, the runtime libraries, and C test targets while leaving `sf_decomp` uninstrumented.
+- `-DSF_BUILD_FUZZERS=ON`: builds `fuzz_xdvdfs`, `fuzz_afs`, and `fuzz_xbe` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
 
 For Android (arm64), with the Android SDK and NDK r30:
 

@@ -82,3 +82,10 @@ The game itself runs on one thread, at the CPS-3 refresh (59.599491 Hz, its own 
 ## Frame
 
 `src/port/frame.c` is one frame in the order retail's frame function runs it, without the Live calls. `sf_game_init` is its first-frame branch.
+
+## Testing, sanitizers, and CI
+
+- `-DSF_TESTS_ONLY=ON` builds `sf_import`, unit tests, and optional fuzz targets without SDL3, OpenAL, Vulkan, OpenGL, `glslc`, or the decomp checkout.
+- `-DSF_SANITIZERS=ON` adds `-fsanitize=address,undefined -fno-omit-frame-pointer` to `sf_import`, `sf_render`, `sf_port`, and C test targets while leaving `sf_decomp` uninstrumented.
+- `-DSF_BUILD_FUZZERS=ON` builds `fuzz_xdvdfs`, `fuzz_afs`, and `fuzz_xbe` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the Linux build and test suite, the Clang ASan/UBSan test run, the MinGW-w64 cross-compile check, and 1-second smoke runs for each fuzzer.

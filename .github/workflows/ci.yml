@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux-build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: SF33RDSXBRecompo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Manya3084/3s-decomp-ogxb
+          ref: xbox-port-data
+          path: 3s-decomp-ogxb
+
+      - name: Install build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 glslc p7zip-full \
+            libopenal-dev libvulkan-dev libarchive-dev zlib1g-dev libgl-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgles-dev \
+            libdrm-dev libgbm-dev libdbus-1-dev libibus-1.0-dev libudev-dev
+
+      - name: Build SDL3
+        run: |
+          git clone --depth 1 --branch release-3.4.18 https://github.com/libsdl-org/SDL.git sdl
+          cmake -S sdl -B sdl/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$PWD/sdl-root \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
+          cmake --build sdl/build
+          cmake --install sdl/build
+
+      - name: Build and run tests
+        run: |
+          cmake -S SF33RDSXBRecompo -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=$PWD/sdl-root -DSF_DECOMP_DIR=$PWD/3s-decomp-ogxb
+          cmake --build build
+          # Test shaders opens a GPU window; the runner has no display or GPU.
+          ctest --test-dir build --output-on-failure -E shaders
+
+  linux-sanitizers:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build pkg-config \
+            libarchive-dev zlib1g-dev p7zip-full
+
+      - name: Build and run tests with ASan and UBSan
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DSF_TESTS_ONLY=ON -DSF_SANITIZERS=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+  windows-cross-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 cmake ninja-build
+
+      - name: Cross-compile sf_import for Windows
+        run: |
+          cmake -S . -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64.cmake \
+            -DSF_TESTS_ONLY=ON -DCMAKE_C_FLAGS="-D_FILE_OFFSET_BITS=64"
+          cmake --build build-win
+
+  fuzzers-compile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang cmake ninja-build
+
+      - name: Build libFuzzer targets
+        run: |
+          cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER=clang -DSF_TESTS_ONLY=ON -DSF_BUILD_FUZZERS=ON
+          cmake --build build-fuzz --target fuzz_xdvdfs fuzz_afs fuzz_xbe
+
+      - name: Smoke-run fuzzers
+        run: |
+          for name in fuzz_xdvdfs fuzz_afs fuzz_xbe; do
+            dir="/tmp/corpus-$name"
+            mkdir -p "$dir"
+            "./build-fuzz/$name" "$dir" -max_total_time=1
+          done
