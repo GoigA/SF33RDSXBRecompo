@@ -437,6 +437,12 @@ static void read_keyboard(XbGamepad *x)
     if (touch & TOUCH_WHITE) {
         x->analog[XB_WHITE] = 0xFF;
     }
+    if (touch & TOUCH_L) {
+        x->analog[XB_LTRIG] = 0xFF;
+    }
+    if (touch & TOUCH_R) {
+        x->analog[XB_RTRIG] = 0xFF;
+    }
     for (i = 0; i < sizeof s_keys / sizeof s_keys[0]; i++) {
         if (!k[s_keys[i].key]) {
             continue;

@@ -47,7 +47,9 @@ It needs a graphics driver with Vulkan or OpenGL 3.3. The DLLs it uses are in th
 
 1. Download `sf33rdsxb-android-arm64.apk` on the phone and open it; allow installs from that source when Android asks.
 2. Open **3rd Strike** and tap the screen to pick your Xbox disc: an `.iso`, `.zip` or `.7z` (a folder cannot be picked on Android). The game is imported into the app's own storage (`Android/data/io.github.manya3084.sf33rdsxb/files`).
-3. Play with the on-screen controls (the d-pad left, X Y WH over A B BK right, BACK and START at the top), or a USB or Bluetooth gamepad. OPTION → SCREEN ADJUST has ORIENTATION (landscape or portrait, held whichever way the phone turns) and TOUCH PAD (the on-screen controls on or off).
+3. Play with the on-screen controls (the d-pad left, X Y WH over A B BK right, BACK, START, L, and R at the top), or a USB or Bluetooth gamepad. OPTION -> SCREEN ADJUST has ORIENTATION (landscape or portrait, held whichever way the phone turns) and TOUCH PAD (the on-screen controls on or off).
+
+On-screen controls hide when a gamepad is connected (`SF_TOUCH_AUTOHIDE=0` keeps them visible). `SF_TOUCH_LR=0` hides L and R, `SF_TOUCH_SCALE` scales button size (`0.6` to `1.5`), `SF_TOUCH_ALPHA` sets opacity (`0.15` to `1.0`), and `SF_TOUCH_HAPTICS=1` vibrates on button presses.
 
 The game is compiled for arm64 (no emulation). If it ever stops, the next start shows why, and **Copy log** puts the log on the clipboard.
 

@@ -107,6 +107,17 @@ if(LIBARCHIVE_FOUND)
 endif()
 
 
+if(NOT ANDROID)
+enable_testing()
+add_executable(test_touch tests/test_touch.c src/port/touch.c)
+target_include_directories(test_touch PRIVATE src)
+target_compile_definitions(test_touch PRIVATE SF_TOUCH_PURE_TEST)
+if(NOT MSVC)
+    target_link_libraries(test_touch PRIVATE m)
+endif()
+add_test(NAME touch COMMAND test_touch)
+endif()
+
 # The tests run where they are built (they spawn tools and write temp
 # trees the POSIX way); a cross build for Windows or Android leaves them out.
 if(NOT WIN32 AND NOT ANDROID)

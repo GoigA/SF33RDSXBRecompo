@@ -51,6 +51,7 @@ These are fixed in the decomp itself, and each fix must leave the i386 code and 
 - `menu_ext.c`: what the port adds to the menus, drawn with the game's pieces (its tone-down, the training menu's red band, its menu font and menu sounds). These are EXIT GAME in place of SELECT GAME (its prompt, and `Reboot_Program` quitting the port) and BUTTON CONFIG's keyboard page (F1). While the page is open the game sees nothing pressed. Also `xb_ToneDownCopy`.
 - `display.c`: the window mode, resolution and aspect ratio behind SCREEN ADJUST's rows, kept in `config/host.sqlite` and written when a row changes. FILTER is the game's own row: OFF, SMOOTH, CRT CURVED or CRT FLAT (`sys_w.screen_mode`), drawn when the picture is shown. CRT FLAT is the curved one with square corners. FILTER and the picture size are written to the system database when they change.
 - `live.c`: the Xbox Live calls the offline game still makes, answered as offline.
+- `touch.c`: Android on-screen touch layout, hit testing, gamepad auto-hide (`SF_TOUCH_AUTOHIDE`), sizing and opacity (`SF_TOUCH_SCALE`, `SF_TOUCH_ALPHA`), L/R toggle (`SF_TOUCH_LR`), and JNI haptic pulses (`SF_TOUCH_HAPTICS`).
 - `zlib.c`, `math.c`, `banks.c`: the game's zlib calls, its D3DX matrix helpers, the sound bank buffers.
 
 The memory manager is `src/game/memman.c`: the decomp's keeps two pointers in a cell header that must fit the 16-byte unit.
