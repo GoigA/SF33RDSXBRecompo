@@ -107,6 +107,13 @@ if(LIBARCHIVE_FOUND)
 endif()
 
 
+if(NOT ANDROID)
+enable_testing()
+add_executable(test_net_wire tests/test_net_wire.c src/port/net_wire.c)
+target_include_directories(test_net_wire PRIVATE src)
+add_test(NAME net_wire COMMAND test_net_wire)
+endif()
+
 # The tests run where they are built (they spawn tools and write temp
 # trees the POSIX way); a cross build for Windows or Android leaves them out.
 if(NOT WIN32 AND NOT ANDROID)

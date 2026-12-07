@@ -141,7 +141,8 @@ NETWORK in the mode menu plays a versus game with another machine:
 
 - HOST MATCH waits for a player and shows this machine's address on its network. It also announces that game on the local network. Over the internet, the other player needs your public address, and your router must forward UDP port 33133 to this machine. A firewall on this machine has to allow that port, and UDP port 33134 for the announcement.
 - LOBBY lists the games waiting on this network. A joins the one the cursor is on. On a touch screen, a tap on a row joins it.
-- JOIN MATCH calls the address in ADDRESS. On the pad, up and down step a letter, left and right move along, A calls and B rubs out; a keyboard types.
+- JOIN MATCH calls the address in ADDRESS. It accepts IPv4 addresses, hostnames, bare IPv6 addresses (`::1`), and bracketed IPv6 addresses with a port (`[2001:db8::1]:33133`). On the pad, up and down step a letter, left and right move along, A calls and B rubs out; a keyboard types.
+- HOST MATCH binds a dual-stack IPv6 UDP socket (`IPV6_V6ONLY=0`, falling back to IPv4 if IPv6 is unavailable) so both IPv4 and IPv6 peers can join.
 - INPUT DELAY (0 to 6 frames, 2 by default) is how late each player's pad is used. The host's is used for both. Higher leaves more time for the other machine's pad to arrive, so there are fewer rollbacks on a slow line.
 
 Both machines need this version and the same disc imported. A disc imported before 1.2 needs importing again, because netplay uses the retail image the import now writes. The game starts both machines from the same state with the host's GAME OPTION settings; each machine keeps its own screen, sound and keys. It goes straight to the versus character select. The game ends when it goes back to the mode menu, or when a player holds BACK for two seconds, and each machine returns to its title.
