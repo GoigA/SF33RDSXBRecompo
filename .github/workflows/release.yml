@@ -92,7 +92,7 @@ jobs:
             mingw-w64-x86_64-ninja
             mingw-w64-x86_64-python
             mingw-w64-x86_64-shaderc
-            mingw-w64-x86_64-SDL3
+            mingw-w64-x86_64-sdl3
             mingw-w64-x86_64-openal
             mingw-w64-x86_64-vulkan-loader
             mingw-w64-x86_64-libarchive
@@ -152,16 +152,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends cmake ninja-build python3 git
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          PLAT=$( "$SDKMANAGER" --list | grep -oE 'platforms;android-[0-9]+' | sort -uV | grep -E 'android-37$' | head -n1 || true )
-          if [ -z "$PLAT" ]; then
-            PLAT=$( "$SDKMANAGER" --list | grep -oE 'platforms;android-[0-9]+' | sort -uV | tail -n1 )
-          fi
           NDK_PKG=$( "$SDKMANAGER" --list | grep -oE 'ndk;30\.0\.[0-9]+' | sort -uV | tail -n1 || true )
           if [ -z "$NDK_PKG" ]; then
             NDK_PKG=$( "$SDKMANAGER" --list | grep -oE 'ndk;[0-9]+\.[0-9]+\.[0-9]+' | sort -uV | tail -n1 )
           fi
+          PLAT=""
+          for api in 37 36 35 34; do
+            if "$SDKMANAGER" "platforms;android-$api" "$NDK_PKG" >/dev/null 2>&1; then
+              PLAT="platforms;android-$api"
+              break
+            fi
+          done
+          if [ -z "$PLAT" ]; then
+            echo "Could not install any Android SDK platform (34-37) with $NDK_PKG"
+            exit 1
+          fi
           echo "Using $PLAT and $NDK_PKG"
-          "$SDKMANAGER" "$PLAT" "$NDK_PKG" "build-tools;35.0.0" || "$SDKMANAGER" "$PLAT" "$NDK_PKG"
           PLAT_VER="${PLAT#platforms;android-}"
           NDK_VER="${NDK_PKG#ndk;}"
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/$NDK_VER" >> "$GITHUB_ENV"
