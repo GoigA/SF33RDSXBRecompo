@@ -50,9 +50,18 @@ int sf_language_restart_ready(void);
 void sf_port_restart(void);
 /* Netplay (src/port/net.c). */
 #define SF_NET_PORT 33133
+#define SF_RELAY_PORT 33135
 int sf_net_host(int port);
 int sf_net_join(const char *address);
 int sf_net_host_delay(int port, int delay);
+int sf_net_host_relay(int port, int delay, const char *server);
+int sf_net_join_room(const char *server, const char *code);
+const char *sf_net_room_code(void);
+const char *sf_net_relay_state(void);
+void sf_net_online_lobby_poll(const char *server);
+void sf_net_online_lobby_close(void);
+int sf_net_online_lobby_count(void);
+int sf_net_online_lobby_room(int index, char *code_out, size_t code_cap, uint16_t *age_out);
 void sf_net_cancel(void);
 void sf_net_at_menu(void);
 const char *sf_net_banner(void);

@@ -8,6 +8,7 @@
  * keeps the address and the delay. The game itself is src/port/net.c. */
 
 #include "port/port.h"
+#include "port/relay_wire.h"
 
 #include "types.h"
 #include "structs.h"
@@ -27,12 +28,14 @@ void SE_dir_cursor_move(void);
 extern u16 PLsw[2][2];
 
 enum { COL_TEXT = 6, COL_CURSOR = 4, COL_VALUE = 9 };
-enum { ROW_HOST, ROW_LOBBY, ROW_JOIN, ROW_ADDRESS, ROW_DELAY, ROW_EXIT, ROWS };
+enum { ROW_HOST, ROW_LOBBY, ROW_JOIN, ROW_ADDRESS, ROW_SERVER, ROW_DELAY, ROW_EXIT, ROWS };
 enum { PG_LIST, PG_EDIT, PG_HOSTING, PG_CALLING, PG_LOBBY };
 
-#define ADDRESS_MAX 46
+#define ADDRESS_MAX 63
+#define VALUE_COLS 26
+#define LOBBY_VIEW_MAX 8
 
-static const char k_letters[] = "0123456789.:abcdefghijklmnopqrstuvwxyz-";
+static const char k_letters[] = "0123456789.:abcdefghijklmnopqrstuvwxyz-[]";
 
 static struct {
     int open;
@@ -40,6 +43,8 @@ static struct {
     int row;
     int frame;
     char address[ADDRESS_MAX + 1];
+    char server[ADDRESS_MAX + 1];
+    int edit_server;
     int caret;
     int delay;
     char mine[64];
@@ -49,6 +54,11 @@ static struct {
     int pick; /* the LOBBY list's row */
     int from_lobby; /* the call was started from that list */
 } s_pg;
+
+static char *edit_buf(void)
+{
+    return s_pg.edit_server ? s_pg.server : s_pg.address;
+}
 
 static void put(int x, int y, const char *s, int col)
 {
@@ -104,30 +114,41 @@ static int letter_ix(char c)
     return at && c ? (int)(at - k_letters) : 0;
 }
 
-/* Typed on a keyboard (or a phone's) while the address is edited. */
+/* Typed on a keyboard (or a phone's) while the address or server is edited. */
 void sf_net_page_text(const char *text)
 {
+    char *buf;
     size_t n;
     if (!s_pg.open || s_pg.step != PG_EDIT) {
         return;
     }
+    buf = edit_buf();
     for (; *text; text++) {
         char c = *text >= 'A' && *text <= 'Z' ? (char)(*text + 32) : *text;
-        if (!strchr(k_letters, c) || (n = strlen(s_pg.address)) >= ADDRESS_MAX) {
+        if (!strchr(k_letters, c) || (n = strlen(buf)) >= ADDRESS_MAX) {
             continue;
         }
-        memmove(s_pg.address + s_pg.caret + 1, s_pg.address + s_pg.caret, n - (size_t)s_pg.caret + 1);
-        s_pg.address[s_pg.caret++] = c;
+        memmove(buf + s_pg.caret + 1, buf + s_pg.caret, n - (size_t)s_pg.caret + 1);
+        buf[s_pg.caret++] = c;
     }
 }
 
 static void start_call(void)
 {
+    char code[5];
     if (!s_pg.address[0]) {
-        note("TYPE THE OTHER MACHINE'S ADDRESS.");
+        note("TYPE AN ADDRESS OR ROOM CODE.");
         return;
     }
     sf_setting_write("net_address", s_pg.address);
+    if (s_pg.server[0] && sf_relay_is_room_code(s_pg.address, code)) {
+        if (sf_net_join_room(s_pg.server, code) == 0) {
+            s_pg.step = PG_CALLING;
+        } else {
+            note(sf_net_status());
+        }
+        return;
+    }
     if (sf_net_join(s_pg.address) == 0) {
         s_pg.step = PG_CALLING;
     } else {
@@ -140,13 +161,14 @@ static void edit_input(u16 sw)
     const bool *k = SDL_GetKeyboardState(NULL);
     static bool prev_back;
     static bool prev_enter;
-    size_t n = strlen(s_pg.address);
+    char *buf = edit_buf();
+    size_t n = strlen(buf);
     int back = k[SDL_SCANCODE_BACKSPACE] && !prev_back;
     int enter = (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER]) && !prev_enter;
     prev_back = k[SDL_SCANCODE_BACKSPACE];
     prev_enter = k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER];
     if (back && s_pg.caret > 0) {
-        memmove(s_pg.address + s_pg.caret - 1, s_pg.address + s_pg.caret, n - (size_t)s_pg.caret + 1);
+        memmove(buf + s_pg.caret - 1, buf + s_pg.caret, n - (size_t)s_pg.caret + 1);
         s_pg.caret--;
         return;
     }
@@ -156,15 +178,15 @@ static void edit_input(u16 sw)
     if (sw & 3) {
         /* up and down: the letter at the caret steps through the set */
         int len = (int)strlen(k_letters);
-        int ix = s_pg.caret < (int)n ? letter_ix(s_pg.address[s_pg.caret]) : (sw & 1 ? len - 1 : 0);
+        int ix = s_pg.caret < (int)n ? letter_ix(buf[s_pg.caret]) : (sw & 1 ? len - 1 : 0);
         ix = (ix + (sw & 1 ? 1 : len - 1)) % len;
         if (s_pg.caret >= (int)n) {
             if (n >= ADDRESS_MAX) {
                 return;
             }
-            s_pg.address[n + 1] = 0;
+            buf[n + 1] = 0;
         }
-        s_pg.address[s_pg.caret] = k_letters[ix];
+        buf[s_pg.caret] = k_letters[ix];
         SE_cursor_move();
     } else if (sw & 4) {
         if (s_pg.caret > 0) {
@@ -180,12 +202,18 @@ static void edit_input(u16 sw)
         SE_selected();
         s_pg.step = PG_LIST;
         text_input(0);
-        s_pg.from_lobby = 0;
-        start_call();
+        if (s_pg.edit_server) {
+            sf_setting_write("net_server", s_pg.server);
+            sf_net_online_lobby_close();
+            note(s_pg.server[0] ? "ONLINE SERVER SAVED." : "ONLINE SERVER CLEARED.");
+        } else {
+            s_pg.from_lobby = 0;
+            start_call();
+        }
     } else if (sw & 0x200) {
         /* B rubs out the letter before the caret; on an empty line, back */
         if (s_pg.caret > 0) {
-            memmove(s_pg.address + s_pg.caret - 1, s_pg.address + s_pg.caret, n - (size_t)s_pg.caret + 1);
+            memmove(buf + s_pg.caret - 1, buf + s_pg.caret, n - (size_t)s_pg.caret + 1);
             s_pg.caret--;
             SE_dir_cursor_move();
         } else {
@@ -286,11 +314,30 @@ static int lobby_touch_row(int n)
     return row;
 }
 
-/* Games heard on this network. A, or a touch on the row, joins that one. */
+static int lobby_total(int *lan_out, int *net_out)
+{
+    int lan = sf_lobby_count();
+    int net = sf_net_online_lobby_count();
+    int total = lan + net;
+    if (total > LOBBY_VIEW_MAX) {
+        total = LOBBY_VIEW_MAX;
+    }
+    if (lan_out) {
+        *lan_out = lan;
+    }
+    if (net_out) {
+        *net_out = net;
+    }
+    return total;
+}
+
+/* Games heard on LAN and online relay server. A, or a touch on the row, joins that one. */
 static void draw_lobby(void)
 {
     char addr[64];
-    int n = sf_lobby_count();
+    char line[64];
+    int lan_n = 0;
+    int n = lobby_total(&lan_n, NULL);
     int i;
     xb_ToneDownCopy(0xE8, 2);
     Akaobi();
@@ -304,10 +351,20 @@ static void draw_lobby(void)
         }
     } else {
         for (i = 0; i < n; i++) {
-            if (sf_lobby_address(i, addr, sizeof addr) != 0) {
-                continue;
+            if (i < lan_n) {
+                if (sf_lobby_address(i, addr, sizeof addr) != 0) {
+                    continue;
+                }
+                snprintf(line, sizeof line, "LAN  %s", addr);
+            } else {
+                char code[5];
+                uint16_t age = 0;
+                if (sf_net_online_lobby_room(i - lan_n, code, sizeof code, &age) != 0) {
+                    continue;
+                }
+                snprintf(line, sizeof line, "NET  %s  (%us)", code, (unsigned)age);
             }
-            put(48, 56 + i * 16, addr, i == s_pg.pick ? COL_CURSOR : COL_VALUE);
+            put(40, 56 + i * 16, line, i == s_pg.pick ? COL_CURSOR : COL_VALUE);
         }
     }
     if (s_pg.note_timer > 0) {
@@ -320,20 +377,55 @@ static void draw_lobby(void)
  * list when the call cannot start, and says why. */
 static void join_row(int row)
 {
+    int lan_n = sf_lobby_count();
     s_pg.pick = row;
     s_pg.from_lobby = 1;
-    if (sf_lobby_address(row, s_pg.address, sizeof s_pg.address) != 0) {
-        note("THAT GAME IS GONE.");
+    if (row < lan_n) {
+        if (sf_lobby_address(row, s_pg.address, sizeof s_pg.address) != 0) {
+            note("THAT GAME IS GONE.");
+            return;
+        }
+        s_pg.caret = (int)strlen(s_pg.address);
+        start_call();
         return;
     }
-    s_pg.caret = (int)strlen(s_pg.address);
-    start_call();
+    {
+        char code[5];
+        if (sf_net_online_lobby_room(row - lan_n, code, sizeof code, NULL) != 0) {
+            note("THAT GAME IS GONE.");
+            return;
+        }
+        snprintf(s_pg.address, sizeof s_pg.address, "%s", code);
+        s_pg.caret = (int)strlen(s_pg.address);
+        sf_setting_write("net_address", s_pg.address);
+        if (sf_net_join_room(s_pg.server, code) == 0) {
+            s_pg.step = PG_CALLING;
+        } else {
+            note(sf_net_status());
+        }
+    }
+}
+
+static void put_field(int x, int y, const char *val, int editing, int caret)
+{
+    char vis[VALUE_COLS + 1];
+    int start = 0;
+    if (editing && caret >= VALUE_COLS) {
+        start = caret - (VALUE_COLS - 1);
+    }
+    snprintf(vis, sizeof vis, "%.*s", VALUE_COLS, val + start);
+    put(x, y, vis[0] ? vis : "-", COL_VALUE);
+    if (editing && ((s_pg.frame >> 3) & 1)) {
+        put(x + (caret - start) * 8, y + 6, "_", COL_CURSOR);
+    }
 }
 
 static void draw(void)
 {
-    static const char *const label[ROWS] = { "HOST MATCH", "LOBBY", "JOIN MATCH", "ADDRESS", "INPUT DELAY", "EXIT" };
-    static const int y[ROWS] = { 48, 64, 84, 104, 120, 148 };
+    static const char *const label[ROWS] = {
+        "HOST MATCH", "LOBBY", "JOIN MATCH", "ADDR / CODE", "SERVER", "INPUT DELAY", "EXIT"
+    };
+    static const int y[ROWS] = { 44, 60, 76, 92, 108, 124, 144 };
     char line[96];
     int i;
     int games;
@@ -346,42 +438,51 @@ static void draw(void)
     SSPutStr_Bigger(0x88, 0x16, 9, (s8 *)"NETWORK", 1.5f, 2, 1);
     for (i = 0; i < ROWS; i++) {
         int on = i == s_pg.row && s_pg.step == PG_LIST;
-        put(64, y[i], label[i], on || (i == ROW_ADDRESS && s_pg.step == PG_EDIT) ? COL_CURSOR : COL_TEXT);
+        int editing_row = s_pg.step == PG_EDIT &&
+                          ((i == ROW_ADDRESS && !s_pg.edit_server) || (i == ROW_SERVER && s_pg.edit_server));
+        put(40, y[i], label[i], on || editing_row ? COL_CURSOR : COL_TEXT);
     }
-    games = sf_lobby_count();
+    games = sf_lobby_count() + sf_net_online_lobby_count();
     snprintf(line, sizeof line, "%d", games);
-    put(176, y[ROW_LOBBY], games > 0 ? line : "-", COL_VALUE);
-    /* the address, with the caret while it is edited */
-    put(176, y[ROW_ADDRESS], s_pg.address[0] ? s_pg.address : "-", COL_VALUE);
-    if (s_pg.step == PG_EDIT && ((s_pg.frame >> 3) & 1)) {
-        put(176 + s_pg.caret * 8, y[ROW_ADDRESS] + 6, "_", COL_CURSOR);
-    }
+    put(144, y[ROW_LOBBY], games > 0 ? line : "-", COL_VALUE);
+    put_field(144, y[ROW_ADDRESS], s_pg.address, s_pg.step == PG_EDIT && !s_pg.edit_server, s_pg.caret);
+    put_field(144, y[ROW_SERVER], s_pg.server, s_pg.step == PG_EDIT && s_pg.edit_server, s_pg.caret);
     snprintf(line, sizeof line, "%d FRAME%s", s_pg.delay, s_pg.delay == 1 ? "" : "S");
-    put(176, y[ROW_DELAY], line, COL_VALUE);
+    put(144, y[ROW_DELAY], line, COL_VALUE);
 
     switch (s_pg.step) {
     case PG_HOSTING:
         if ((s_pg.frame >> 4) & 1) {
-            put_centred(172, "WAITING FOR A PLAYER", COL_CURSOR);
+            put_centred(164, "WAITING FOR A PLAYER", COL_CURSOR);
         }
-        snprintf(line, sizeof line, "THIS MACHINE: %s  PORT %d", s_pg.mine, SF_NET_PORT);
-        put_centred(188, line, COL_VALUE);
+        if (s_pg.server[0]) {
+            const char *code = sf_net_room_code();
+            const char *st = sf_net_relay_state();
+            snprintf(line, sizeof line, "ROOM: %s  (%s)", code && code[0] ? code : "....",
+                     st && st[0] ? st : "WAIT");
+            put_centred(178, line, COL_CURSOR);
+            snprintf(line, sizeof line, "LAN: %s  PORT %d", s_pg.mine, SF_NET_PORT);
+            put_centred(192, line, COL_VALUE);
+        } else {
+            snprintf(line, sizeof line, "THIS MACHINE: %s  PORT %d", s_pg.mine, SF_NET_PORT);
+            put_centred(184, line, COL_VALUE);
+        }
         put_centred(208, "B: CANCEL", COL_VALUE);
         break;
     case PG_CALLING:
         if ((s_pg.frame >> 4) & 1) {
             snprintf(line, sizeof line, "CALLING %s", s_pg.address);
-            put_centred(180, line, COL_CURSOR);
+            put_centred(176, line, COL_CURSOR);
         }
         put_centred(208, "B: CANCEL", COL_VALUE);
         break;
     case PG_EDIT:
-        put_centred(188, "UP/DOWN: LETTER   LEFT/RIGHT: MOVE", COL_VALUE);
-        put_centred(204, "A: CALL   B: RUB OUT", COL_VALUE);
+        put_centred(184, "UP/DOWN: LETTER   LEFT/RIGHT: MOVE", COL_VALUE);
+        put_centred(204, s_pg.edit_server ? "A: SAVE   B: RUB OUT" : "A: CALL   B: RUB OUT", COL_VALUE);
         break;
     default:
         if (s_pg.note_timer > 0) {
-            put_centred(188, s_pg.note, COL_CURSOR);
+            put_centred(184, s_pg.note, COL_CURSOR);
         }
         put_centred(208, "A: SELECT   B: BACK", COL_VALUE);
         break;
@@ -395,11 +496,17 @@ int sf_net_page(int start)
     u16 sw;
     if (start) {
         char v[ADDRESS_MAX + 1];
+        const char *env_srv;
         memset(&s_pg, 0, sizeof s_pg);
         s_pg.open = 1;
         s_pg.delay = 2;
         if (sf_setting_read("net_address", v, sizeof v) == 0) {
             snprintf(s_pg.address, sizeof s_pg.address, "%s", v);
+        }
+        if (sf_setting_read("net_server", v, sizeof v) == 0) {
+            snprintf(s_pg.server, sizeof s_pg.server, "%s", v);
+        } else if ((env_srv = getenv("SF_NET_SERVER")) != NULL && env_srv[0]) {
+            snprintf(s_pg.server, sizeof s_pg.server, "%s", env_srv);
         }
         if (sf_setting_read("net_delay", v, sizeof v) == 0 && v[0] >= '0' && v[0] <= '6') {
             s_pg.delay = v[0] - '0';
@@ -416,11 +523,14 @@ int sf_net_page(int start)
         s_pg.open = 0;
         text_input(0);
         sf_lobby_close();
+        sf_net_online_lobby_close();
         return 0;
     }
-    /* hear games on this network; a waiting host announces itself too
-     * (src/port/net.c, while it is hosting) */
+    /* hear games on LAN (src/port/lobby.c) and online relay server */
     sf_lobby_poll(0, SF_NET_PORT);
+    if (s_pg.server[0] && (s_pg.step == PG_LIST || s_pg.step == PG_LOBBY)) {
+        sf_net_online_lobby_poll(s_pg.server);
+    }
     s_pg.frame++;
     if (s_pg.note_timer > 0) {
         s_pg.note_timer--;
@@ -444,30 +554,31 @@ int sf_net_page(int start)
         break;
     case PG_LOBBY:
         {
-            int row = lobby_touch_row(sf_lobby_count());
+            int n = lobby_total(NULL, NULL);
+            int row = lobby_touch_row(n);
             if (row >= 0) {
                 SE_selected();
                 join_row(row);
                 break;
             }
-        }
-        if (sw & 1) {
-            if (sf_lobby_count() > 0) {
-                s_pg.pick = (s_pg.pick + sf_lobby_count() - 1) % sf_lobby_count();
-                SE_cursor_move();
-            }
-        } else if (sw & 2) {
-            if (sf_lobby_count() > 0) {
-                s_pg.pick = (s_pg.pick + 1) % sf_lobby_count();
-                SE_cursor_move();
-            }
-        } else if (sw & 0x200) {
-            SE_selected();
-            s_pg.step = PG_LIST;
-        } else if (sw & 0x100) {
-            SE_selected();
-            if (sf_lobby_count() > 0) {
-                join_row(s_pg.pick);
+            if (sw & 1) {
+                if (n > 0) {
+                    s_pg.pick = (s_pg.pick + n - 1) % n;
+                    SE_cursor_move();
+                }
+            } else if (sw & 2) {
+                if (n > 0) {
+                    s_pg.pick = (s_pg.pick + 1) % n;
+                    SE_cursor_move();
+                }
+            } else if (sw & 0x200) {
+                SE_selected();
+                s_pg.step = PG_LIST;
+            } else if (sw & 0x100) {
+                SE_selected();
+                if (n > 0) {
+                    join_row(s_pg.pick);
+                }
             }
         }
         break;
@@ -488,12 +599,13 @@ int sf_net_page(int start)
             SE_selected();
             s_pg.open = 0;
             sf_lobby_close();
+            sf_net_online_lobby_close();
             return 1; /* the mode menu must not see this press too */
         } else if (sw & 0x100) {
             SE_selected();
             switch (s_pg.row) {
             case ROW_HOST:
-                if (sf_net_host_delay(SF_NET_PORT, s_pg.delay) == 0) {
+                if (sf_net_host_relay(SF_NET_PORT, s_pg.delay, s_pg.server) == 0) {
                     s_pg.step = PG_HOSTING;
                 } else {
                     note(sf_net_status());
@@ -508,13 +620,21 @@ int sf_net_page(int start)
                 start_call();
                 break;
             case ROW_ADDRESS:
+                s_pg.edit_server = 0;
                 s_pg.step = PG_EDIT;
                 s_pg.caret = (int)strlen(s_pg.address);
+                text_input(1);
+                break;
+            case ROW_SERVER:
+                s_pg.edit_server = 1;
+                s_pg.step = PG_EDIT;
+                s_pg.caret = (int)strlen(s_pg.server);
                 text_input(1);
                 break;
             case ROW_EXIT:
                 s_pg.open = 0;
                 sf_lobby_close();
+                sf_net_online_lobby_close();
                 return 1; /* or the menu takes the press and opens the page again */
             default:
                 break;

@@ -12,7 +12,8 @@ What this fork adds on top of upstream v1.21:
 - Runtime OS page size detection in `src/port/history.c` for Android 15/16 devices with 16 KB pages
 - Customizable Android touch controls with L/R triggers, gamepad auto-hide, scaling, opacity, and haptics
 - Dual-stack IPv6 netplay (`IPV6_V6ONLY=0`) with strict UDP packet validation and `PK_HELLO` rate limiting
-- Automated Linux, Windows, and Android release builds plus PR CI with ASan/UBSan and libFuzzer harnesses
+- Online relay server (`sf33-relay`) with 4-character room codes, online lobby browser, UDP hole punching, and Raspberry Pi 3B deployment ([server/README.md](server/README.md))
+- Automated Linux, Windows, Android, and `sf33-relay` release builds plus PR CI with ASan/UBSan and libFuzzer harnesses
 
 ![The title screen](docs/images/title.png)
 
@@ -153,10 +154,11 @@ DEFAULT SETTING puts them back to SMOOTH in a 1280×960 window at 4:3. FILTER an
 
 NETWORK in the mode menu plays a versus game with another machine:
 
-- HOST MATCH waits for a player and shows this machine's address on its network. It also announces that game on the local network. Over the internet, the other player needs your public address, and your router must forward UDP port 33133 to this machine. A firewall on this machine has to allow that port, and UDP port 33134 for the announcement.
-- LOBBY lists the games waiting on this network. A joins the one the cursor is on. On a touch screen, a tap on a row joins it.
-- JOIN MATCH calls the address in ADDRESS. It accepts IPv4 addresses, hostnames, bare IPv6 addresses (`::1`), and bracketed IPv6 addresses with a port (`[2001:db8::1]:33133`). On the pad, up and down step a letter, left and right move along, A calls and B rubs out; a keyboard types.
-- HOST MATCH binds a dual-stack IPv6 UDP socket (`IPV6_V6ONLY=0`, falling back to IPv4 if IPv6 is unavailable) so both IPv4 and IPv6 peers can join.
+- HOST MATCH waits for a player and shows this machine's address on its network. It also announces that game on the local network. When `SERVER` is set, HOST MATCH registers an open room on that relay server and shows a 4-character `ROOM CODE`.
+- LOBBY lists games heard on LAN (`LAN  ...`) and open rooms on your configured `SERVER` (`NET  XXXX`). A joins the selected row; on a touch screen, a tap joins it.
+- JOIN MATCH calls what you entered in `ADDR / CODE`. If `SERVER` is set and `ADDR / CODE` holds a 4-character room code, it connects through that relay server (trying direct UDP hole punching first and falling back to UDP relay over carrier NAT). Otherwise it calls a direct IPv4 address, hostname, bare IPv6 address (`::1`), or bracketed IPv6 address with port (`[2001:db8::1]:33133`).
+- SERVER sets the optional `sf33-relay` host (for example `myroom.duckdns.org` or `203.0.113.10:33135`, saved across restarts). Leave it blank for LAN or direct IP play only. See [server/README.md](server/README.md) to run `sf33-relay` on a Raspberry Pi 3B or Linux host.
+- HOST MATCH binds a dual-stack IPv6 UDP socket (`IPV6_V6ONLY=0`, falling back to IPv4 if IPv6 is unavailable) so both IPv4 and IPv6 peers can join. Direct internet hosting without `SERVER` needs UDP port `33133` forwarded on your router.
 - INPUT DELAY (0 to 6 frames, 2 by default) is how late each player's pad is used. The host's is used for both. Higher leaves more time for the other machine's pad to arrive, so there are fewer rollbacks on a slow line.
 
 Both machines need this version and the same disc imported. A disc imported before 1.2 needs importing again, because netplay uses the retail image the import now writes. The game starts both machines from the same state with the host's GAME OPTION settings; each machine keeps its own screen, sound and keys. It goes straight to the versus character select. The game ends when it goes back to the mode menu, or when a player holds BACK for two seconds, and each machine returns to its title.
@@ -210,7 +212,7 @@ Optional CMake flags for testing and instrumentation:
 
 - `-DSF_TESTS_ONLY=ON`: builds `sf_import`, portable unit tests, and fuzzers without SDL3, OpenAL, Vulkan, OpenGL, `glslc`, or `3s-decomp-ogxb`.
 - `-DSF_SANITIZERS=ON`: enables AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer`) on `sf_import`, the runtime libraries, and C test targets while leaving `sf_decomp` uninstrumented.
-- `-DSF_BUILD_FUZZERS=ON`: builds `fuzz_xdvdfs`, `fuzz_afs`, `fuzz_xbe`, and `fuzz_net_wire` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
+- `-DSF_BUILD_FUZZERS=ON`: builds `fuzz_xdvdfs`, `fuzz_afs`, `fuzz_xbe`, `fuzz_net_wire`, and `fuzz_relay_wire` under `tests/fuzz/` with `-fsanitize=fuzzer,address,undefined`.
 
 For Android (arm64), with the Android SDK and NDK r30:
 

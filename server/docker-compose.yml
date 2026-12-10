@@ -1,0 +1,15 @@
+services:
+  sf33-relay:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    image: sf33-relay:latest
+    container_name: sf33-relay
+    restart: unless-stopped
+    environment:
+      - SF33_RELAY_PORT=33135
+    ports:
+      - "33135:33135/udp"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true

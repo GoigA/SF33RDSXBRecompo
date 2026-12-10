@@ -160,6 +160,7 @@ add_library(sf_port STATIC
     src/port/language.c
     src/port/net.c
     src/port/net_wire.c
+    src/port/relay_wire.c
     src/port/netpage.c
     src/port/lobby.c
     src/port/setup.c

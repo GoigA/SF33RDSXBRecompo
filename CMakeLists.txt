@@ -140,6 +140,16 @@ if(NOT ANDROID)
     target_include_directories(test_net_wire PRIVATE src)
     add_test(NAME net_wire COMMAND test_net_wire)
 
+    add_executable(test_relay_wire tests/test_relay_wire.c src/port/relay_wire.c)
+    target_include_directories(test_relay_wire PRIVATE src)
+    add_test(NAME relay_wire COMMAND test_relay_wire)
+
+    add_executable(sf33-relay server/sf33_relay.c src/port/relay_wire.c src/port/net_wire.c)
+    target_include_directories(sf33-relay PRIVATE src)
+    if(WIN32)
+        target_link_libraries(sf33-relay PRIVATE ws2_32)
+    endif()
+
     add_executable(test_touch tests/test_touch.c src/port/touch.c)
     target_include_directories(test_touch PRIVATE src)
     target_compile_definitions(test_touch PRIVATE SF_TOUCH_PURE_TEST)
@@ -148,7 +158,7 @@ if(NOT ANDROID)
     endif()
     add_test(NAME touch COMMAND test_touch)
 
-    list(APPEND _sf_san_targets test_iso_portable test_history test_net_wire test_touch)
+    list(APPEND _sf_san_targets test_iso_portable test_history test_net_wire test_relay_wire sf33-relay test_touch)
 endif()
 
 # The POSIX-only tests spawn tools or write POSIX temp paths; Windows and Android leave them out.
@@ -189,6 +199,13 @@ if(NOT WIN32 AND NOT ANDROID)
     target_link_libraries(test_adx PRIVATE m)
     add_test(NAME adx COMMAND test_adx)
     list(APPEND _sf_san_targets test_adx)
+
+    add_executable(test_relay_server tests/test_relay_server.c src/port/relay_wire.c)
+    target_include_directories(test_relay_server PRIVATE src)
+    target_compile_definitions(test_relay_server PRIVATE SF_RELAY_BIN="$<TARGET_FILE:sf33-relay>")
+    add_dependencies(test_relay_server sf33-relay)
+    add_test(NAME relay_server COMMAND test_relay_server)
+    list(APPEND _sf_san_targets test_relay_server)
 endif()
 
 if(NOT SF_TESTS_ONLY)
@@ -216,7 +233,10 @@ if(SF_BUILD_FUZZERS AND NOT MSVC AND NOT ANDROID)
     add_executable(fuzz_net_wire tests/fuzz/fuzz_net_wire.c src/port/net_wire.c)
     target_include_directories(fuzz_net_wire PRIVATE src)
 
-    foreach(_f fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire)
+    add_executable(fuzz_relay_wire tests/fuzz/fuzz_relay_wire.c src/port/relay_wire.c)
+    target_include_directories(fuzz_relay_wire PRIVATE src)
+
+    foreach(_f fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire fuzz_relay_wire)
         target_compile_options(${_f} PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer)
         target_link_options(${_f} PRIVATE -fsanitize=fuzzer,address,undefined)
     endforeach()

@@ -18,8 +18,8 @@ val signing = providers.gradleProperty("signing").orNull?.let { path ->
     Properties().apply { File(path).inputStream().use { load(it) } }
 }
 
-val appVersionName = providers.gradleProperty("versionName").orNull ?: "1.22"
-val appVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 122
+val appVersionName = providers.gradleProperty("versionName").orNull ?: "1.23"
+val appVersionCode = providers.gradleProperty("versionCode").orNull?.toIntOrNull() ?: 123
 val appCompileSdk = providers.gradleProperty("compileSdk").orNull?.toIntOrNull() ?: 37
 val appNdkVersion = providers.gradleProperty("ndkVersion").orNull ?: "30.0.16248370"
 

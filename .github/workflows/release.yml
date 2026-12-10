@@ -191,8 +191,63 @@ jobs:
           name: sf33rdsxb-android-arm64
           path: sf33rdsxb-android-arm64.apk
 
+  relay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: SF33RDSXBRecompo
+
+      - name: Install cross-compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf file
+
+      - name: Build static sf33-relay binaries
+        run: |
+          PORT_SHA=$(git -C SF33RDSXBRecompo rev-parse HEAD)
+          CFLAGS="-O2 -std=c11 -Wall -Wextra -Werror -static -ISF33RDSXBRecompo/src"
+          SRCS="SF33RDSXBRecompo/server/sf33_relay.c SF33RDSXBRecompo/src/port/relay_wire.c SF33RDSXBRecompo/src/port/net_wire.c"
+
+          package_relay() {
+            arch="$1"
+            cc="$2"
+            name="sf33-relay-linux-${arch}"
+            mkdir -p "$name"
+            "$cc" $CFLAGS $SRCS -o "$name/sf33-relay"
+            file "$name/sf33-relay"
+            cp SF33RDSXBRecompo/LICENSE "$name/"
+            cp SF33RDSXBRecompo/server/README.md "$name/"
+            cp SF33RDSXBRecompo/server/sf33-relay.service "$name/"
+            cp SF33RDSXBRecompo/server/docker-compose.yml "$name/"
+            cp SF33RDSXBRecompo/server/install-rpi.sh "$name/"
+            chmod +x "$name/sf33-relay" "$name/install-rpi.sh"
+            echo "port ${PORT_SHA}" > "$name/BUILD.txt"
+            tar czf "${name}.tar.gz" "$name"
+          }
+
+          package_relay x86_64 gcc
+          ./sf33-relay-linux-x86_64/sf33-relay --version
+          package_relay arm64 aarch64-linux-gnu-gcc
+          package_relay armv7 arm-linux-gnueabihf-gcc
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33-relay-linux-x86_64
+          path: sf33-relay-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33-relay-linux-arm64
+          path: sf33-relay-linux-arm64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sf33-relay-linux-armv7
+          path: sf33-relay-linux-armv7.tar.gz
+
   publish:
-    needs: [linux, windows, android]
+    needs: [linux, windows, android, relay]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
@@ -208,7 +263,10 @@ jobs:
           cp dist/sf33rdsxb-linux-x86_64/sf33rdsxb-linux-x86_64.tar.gz out/
           cp dist/sf33rdsxb-windows-x86_64/sf33rdsxb-windows-x86_64.zip out/
           cp dist/sf33rdsxb-android-arm64/sf33rdsxb-android-arm64.apk out/
-          (cd out && sha256sum sf33rdsxb-linux-x86_64.tar.gz sf33rdsxb-windows-x86_64.zip sf33rdsxb-android-arm64.apk > SHA256SUMS.txt)
+          cp dist/sf33-relay-linux-x86_64/sf33-relay-linux-x86_64.tar.gz out/
+          cp dist/sf33-relay-linux-arm64/sf33-relay-linux-arm64.tar.gz out/
+          cp dist/sf33-relay-linux-armv7/sf33-relay-linux-armv7.tar.gz out/
+          (cd out && sha256sum sf33rdsxb-* sf33-relay-* > SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" out/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$GITHUB_REF_NAME" \

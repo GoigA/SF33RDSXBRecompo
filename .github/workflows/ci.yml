@@ -92,11 +92,11 @@ jobs:
         run: |
           cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DCMAKE_C_COMPILER=clang -DSF_TESTS_ONLY=ON -DSF_BUILD_FUZZERS=ON
-          cmake --build build-fuzz --target fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire
+          cmake --build build-fuzz --target fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire fuzz_relay_wire
 
       - name: Smoke-run fuzzers
         run: |
-          for name in fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire; do
+          for name in fuzz_xdvdfs fuzz_afs fuzz_xbe fuzz_net_wire fuzz_relay_wire; do
             dir="/tmp/corpus-$name"
             mkdir -p "$dir"
             "./build-fuzz/$name" "$dir" -max_total_time=1

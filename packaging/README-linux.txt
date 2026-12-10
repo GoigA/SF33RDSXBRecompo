@@ -35,6 +35,12 @@ SCREEN
   OPTION > SCREEN ADJUST: window mode, resolution, aspect ratio.
   SF_RENDERER=opengl ./sf33rdsxb uses OpenGL instead of Vulkan.
 
+NETWORK
+  NETWORK in the mode menu supports LAN play (LOBBY) and internet play through an
+  optional sf33-relay server (SERVER + 4-character ROOM CODE). Set SF_NET_SERVER
+  or edit SERVER in the NETWORK menu to connect across Wi-Fi and mobile data.
+  Server packages (including Raspberry Pi arm64/armv7 builds) are on Releases.
+
 FILES
   data/                     the imported game
   data/save/game.sqlite    settings, rankings, directions and replays
