@@ -201,7 +201,8 @@ jobs:
       - name: Install cross-compilers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf file
+          sudo apt-get install -y --no-install-recommends gcc gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross file
 
       - name: Build static sf33-relay binaries
         run: |
