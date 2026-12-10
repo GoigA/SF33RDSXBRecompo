@@ -335,7 +335,7 @@ static int lobby_total(int *lan_out, int *net_out)
 static void draw_lobby(void)
 {
     char addr[64];
-    char line[64];
+    char line[96];
     int lan_n = 0;
     int n = lobby_total(&lan_n, NULL);
     int i;
@@ -426,7 +426,7 @@ static void draw(void)
         "HOST MATCH", "LOBBY", "JOIN MATCH", "ADDR / CODE", "SERVER", "INPUT DELAY", "EXIT"
     };
     static const int y[ROWS] = { 44, 60, 76, 92, 108, 124, 144 };
-    char line[96];
+    char line[128];
     int i;
     int games;
     if (s_pg.step == PG_LOBBY) {
