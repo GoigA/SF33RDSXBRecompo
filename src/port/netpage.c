@@ -507,6 +507,8 @@ int sf_net_page(int start)
             snprintf(s_pg.server, sizeof s_pg.server, "%s", v);
         } else if ((env_srv = getenv("SF_NET_SERVER")) != NULL && env_srv[0]) {
             snprintf(s_pg.server, sizeof s_pg.server, "%s", env_srv);
+        } else {
+            snprintf(s_pg.server, sizeof s_pg.server, "%s", SF_RELAY_DEFAULT_SERVER);
         }
         if (sf_setting_read("net_delay", v, sizeof v) == 0 && v[0] >= '0' && v[0] <= '6') {
             s_pg.delay = v[0] - '0';

@@ -5,6 +5,8 @@
 #include <stdint.h>
 
 #define SF_RELAY_PORT 33135
+/* Server the NETWORK page uses until the player sets another one. */
+#define SF_RELAY_DEFAULT_SERVER "sf33rdsxb.duckdns.org"
 #define RELAY_MAGIC 0x524C3353u /* "S3LR" */
 #define RELAY_VERSION 1
 #define RELAY_HEADER_BYTES 6
