@@ -209,8 +209,9 @@ jobs:
         run: |
           SF_DECOMP_DIR="$PWD/3s-decomp-ogxb" SF33RDSXBRecompo/android/build.sh release
           cp SF33RDSXBRecompo/android/app/build/outputs/apk/release/*.apk sf33rdsxb-android-arm64.apk
-          CERT_INFO=$(keytool -printcert -jarfile sf33rdsxb-android-arm64.apk)
-          echo "$CERT_INFO" | grep -E "Owner:|SHA256:"
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+          CERT_INFO=$("$APKSIGNER" verify --print-certs sf33rdsxb-android-arm64.apk)
+          echo "$CERT_INFO"
           if [ "$HAS_KEYSTORE" = "1" ] && echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
             echo "ERROR: APK was signed with debug key despite ANDROID_KEYSTORE_BASE64 being set"
             exit 1
