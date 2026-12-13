@@ -66,6 +66,66 @@ static void add_ctl(SfTouchLayout *out, int kind, unsigned bit, const char *labe
     c->r = rad;
 }
 
+void sf_touch_compute_layout_ex(SfTouchLayout *out, int w, int h, float scale, int include_lr, int macros)
+{
+    float band;
+    float br;
+    float sr;
+    sf_touch_compute_layout(out, w, h, scale, include_lr);
+    if (!out || out->count == 0) {
+        return;
+    }
+    out->macros = macros;
+    if (macros == SF_TOUCH_MACROS_OFF) {
+        return;
+    }
+    scale = out->scale;
+    if (w >= h) {
+        float bx;
+        band = ((float)w - (float)h * 4.f / 3.f) / 2.f;
+        if (band < (float)w * 0.2f) {
+            band = (float)w * 0.2f;
+        }
+        br = fminf(band * 0.14f, (float)h * 0.085f) * scale;
+        sr = br * 0.66f;
+        bx = (float)w - band;
+        if (macros == SF_TOUCH_MACROS_EX || macros == SF_TOUCH_MACROS_ALL) {
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_Y | TOUCH_WHITE, "3P", 220, 120, 40,
+                    bx + band * 0.22f, (float)h * 0.90f, sr);
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_A | TOUCH_B | TOUCH_BLACK, "3K", 190, 70, 210,
+                    bx + band * 0.50f, (float)h * 0.90f, sr);
+        }
+        if (macros == SF_TOUCH_MACROS_TECH || macros == SF_TOUCH_MACROS_ALL) {
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_A, "TH", 80, 190, 200,
+                    bx + band * 0.78f, (float)h * 0.90f, sr);
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_Y | TOUCH_B, "OH", 210, 175, 70,
+                    band * 0.25f, (float)h * 0.25f, sr);
+        }
+    } else {
+        float top = (float)h / 2.f + ((float)w * 3.f / 4.f) / 2.f;
+        float area = (float)h - top;
+        float br_base = fminf((float)w * 0.075f, area * 0.11f);
+        float y_bot;
+        sr = br_base * 0.66f * scale;
+        y_bot = fminf((float)h - sr * 1.15f, top + area * 0.91f);
+        if (y_bot <= top + sr) {
+            return;
+        }
+        if (macros == SF_TOUCH_MACROS_EX || macros == SF_TOUCH_MACROS_ALL) {
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_Y | TOUCH_WHITE, "3P", 220, 120, 40,
+                    (float)w * 0.54f, y_bot, sr);
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_A | TOUCH_B | TOUCH_BLACK, "3K", 190, 70, 210,
+                    (float)w * 0.70f, y_bot, sr);
+        }
+        if (macros == SF_TOUCH_MACROS_TECH || macros == SF_TOUCH_MACROS_ALL) {
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_A, "TH", 80, 190, 200,
+                    (float)w * 0.86f, y_bot, sr);
+            add_ctl(out, SF_TOUCH_CTL_BUTTON, TOUCH_Y | TOUCH_B, "OH", 210, 175, 70,
+                    (float)w * 0.12f, y_bot, sr);
+        }
+    }
+}
+
 void sf_touch_compute_layout(SfTouchLayout *out, int w, int h, float scale, int include_lr)
 {
     float pad;
@@ -79,6 +139,7 @@ void sf_touch_compute_layout(SfTouchLayout *out, int w, int h, float scale, int 
     out->h = h;
     out->scale = scale;
     out->include_lr = include_lr != 0;
+    out->macros = SF_TOUCH_MACROS_OFF;
     out->count = 0;
     if (w <= 0 || h <= 0) {
         return;
@@ -179,9 +240,30 @@ int sf_touch_should_haptic(unsigned prev_held, unsigned now_held, int enabled)
     return enabled && sf_touch_rising_edge(prev_held, now_held) != 0;
 }
 
+int sf_touch_rescue_tick(SfTouchRescue *r, int finger_count, uint64_t now_ms, uint64_t threshold_ms)
+{
+    if (!r) {
+        return 0;
+    }
+    if (finger_count < 3) {
+        r->hold_start_ms = 0;
+        r->triggered = 0;
+        return 0;
+    }
+    if (r->hold_start_ms == 0) {
+        r->hold_start_ms = now_ms;
+        return 0;
+    }
+    if (!r->triggered && now_ms - r->hold_start_ms >= threshold_ms) {
+        r->triggered = 1;
+        return 1;
+    }
+    return 0;
+}
+
 #ifndef SF_TOUCH_PURE_TEST
 
-#include "port/gfx.h"
+#include "port/hud.h"
 #include "port/port.h"
 #include "ui/ui.h"
 
@@ -191,36 +273,39 @@ int sf_touch_should_haptic(unsigned prev_held, unsigned now_held, int enabled)
 #include <jni.h>
 #endif
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 static struct {
     int inited;
-    int on;
+    int mode;
     int auto_hide;
     int lr;
     int haptics;
+    int macros;
     float scale;
     float alpha;
     SfTouchLayout layout;
+    SfTouchRescue rescue;
+    uint64_t restore_until_ms;
+    int restore_prev_down;
     unsigned held;      /* TOUCH_* held now */
     unsigned prev_held; /* TOUCH_* held on previous read */
-    unsigned drawn_held;
-    int drawn_w;
-    int drawn_h;
-    uint8_t *pic;
+    uint8_t *pic;       /* borrowed during sf_touch_overlay_draw */
     int pic_w;
     int pic_h;
-    uint32_t version;
+    uint32_t cfg_ver;
 } s_t = {
 #ifdef __ANDROID__
-    .on = 1,
+    .mode = SF_TOUCH_MODE_AUTO,
 #else
-    .on = 0,
+    .mode = SF_TOUCH_MODE_OFF,
 #endif
     .auto_hide = 1,
     .lr = 1,
     .haptics = 0,
+    .macros = SF_TOUCH_MACROS_OFF,
     .scale = 1.0f,
     .alpha = 1.0f,
 };
@@ -260,31 +345,68 @@ static float parse_env_float(const char *name, float def)
 
 static void init_config(void)
 {
+    char v[32];
     if (s_t.inited) {
         return;
     }
     s_t.inited = 1;
-    s_t.auto_hide = parse_env_flag("SF_TOUCH_AUTOHIDE", 1);
-    s_t.lr = parse_env_flag("SF_TOUCH_LR", 1);
-    s_t.haptics = parse_env_flag("SF_TOUCH_HAPTICS", 0);
-    s_t.scale = sf_touch_clamp_scale(parse_env_float("SF_TOUCH_SCALE", 1.0f));
-    s_t.alpha = sf_touch_clamp_alpha(parse_env_float("SF_TOUCH_ALPHA", 1.0f));
+    if (sf_setting_read("touch_lr", v, sizeof v) == 0 && (v[0] == '0' || v[0] == '1')) {
+        s_t.lr = v[0] - '0';
+    }
+    if (sf_setting_read("touch_haptics", v, sizeof v) == 0 && (v[0] == '0' || v[0] == '1')) {
+        s_t.haptics = v[0] - '0';
+    }
+    if (sf_setting_read("touch_macros", v, sizeof v) == 0 && v[0] >= '0' && v[0] <= '3') {
+        s_t.macros = v[0] - '0';
+    }
+    if (sf_setting_read("touch_scale", v, sizeof v) == 0) {
+        float x = strtof(v, NULL);
+        if (isfinite(x) && x > 0.f) {
+            s_t.scale = sf_touch_clamp_scale(x);
+        }
+    }
+    if (sf_setting_read("touch_alpha", v, sizeof v) == 0) {
+        float x = strtof(v, NULL);
+        if (isfinite(x) && x > 0.f) {
+            s_t.alpha = sf_touch_clamp_alpha(x);
+        }
+    }
+    s_t.auto_hide = parse_env_flag("SF_TOUCH_AUTOHIDE", s_t.auto_hide);
+    s_t.lr = parse_env_flag("SF_TOUCH_LR", s_t.lr);
+    s_t.haptics = parse_env_flag("SF_TOUCH_HAPTICS", s_t.haptics);
+    s_t.scale = sf_touch_clamp_scale(parse_env_float("SF_TOUCH_SCALE", s_t.scale));
+    s_t.alpha = sf_touch_clamp_alpha(parse_env_float("SF_TOUCH_ALPHA", s_t.alpha));
+}
+
+int sf_touch_mode(void)
+{
+    init_config();
+    return s_t.mode;
+}
+
+void sf_touch_set_mode(int mode)
+{
+    init_config();
+#ifdef __ANDROID__
+    if (mode < SF_TOUCH_MODE_AUTO || mode > SF_TOUCH_MODE_OFF) {
+        mode = SF_TOUCH_MODE_AUTO;
+    }
+    s_t.mode = mode;
+    s_t.cfg_ver++;
+#else
+    (void)mode;
+#endif
 }
 
 int sf_touch_on(void)
 {
     init_config();
-    return s_t.on;
+    return s_t.mode != SF_TOUCH_MODE_OFF;
 }
 
 void sf_touch_set_on(int on)
 {
-    init_config();
-#ifdef __ANDROID__
-    s_t.on = on != 0;
-#else
-    (void)on;
-#endif
+    sf_touch_set_mode(on ? SF_TOUCH_MODE_AUTO : SF_TOUCH_MODE_OFF);
 }
 
 int sf_touch_auto_hide(void)
@@ -299,15 +421,132 @@ void sf_touch_set_auto_hide(int on)
     s_t.auto_hide = on != 0;
 }
 
+float sf_touch_scale(void)
+{
+    init_config();
+    return s_t.scale;
+}
+
+void sf_touch_set_scale(float scale)
+{
+    init_config();
+    s_t.scale = sf_touch_clamp_scale(scale);
+    s_t.layout.w = 0;
+    s_t.cfg_ver++;
+}
+
+float sf_touch_alpha(void)
+{
+    init_config();
+    return s_t.alpha;
+}
+
+void sf_touch_set_alpha(float alpha)
+{
+    init_config();
+    s_t.alpha = sf_touch_clamp_alpha(alpha);
+    s_t.cfg_ver++;
+}
+
+int sf_touch_haptics(void)
+{
+    init_config();
+    return s_t.haptics;
+}
+
+void sf_touch_set_haptics(int on)
+{
+    init_config();
+    s_t.haptics = on != 0;
+}
+
+int sf_touch_lr(void)
+{
+    init_config();
+    return s_t.lr;
+}
+
+void sf_touch_set_lr(int on)
+{
+    init_config();
+    s_t.lr = on != 0;
+    s_t.layout.w = 0;
+    s_t.cfg_ver++;
+}
+
+int sf_touch_macros(void)
+{
+    init_config();
+    return s_t.macros;
+}
+
+void sf_touch_set_macros(int macros)
+{
+    init_config();
+    if (macros < SF_TOUCH_MACROS_OFF || macros > SF_TOUCH_MACROS_ALL) {
+        macros = SF_TOUCH_MACROS_OFF;
+    }
+    s_t.macros = macros;
+    s_t.layout.w = 0;
+    s_t.cfg_ver++;
+}
+
+void sf_touch_save_settings(void)
+{
+    char buf[32];
+    init_config();
+    snprintf(buf, sizeof buf, "%.2f", (double)s_t.scale);
+    sf_setting_write("touch_scale", buf);
+    snprintf(buf, sizeof buf, "%.2f", (double)s_t.alpha);
+    sf_setting_write("touch_alpha", buf);
+    sf_setting_write("touch_haptics", s_t.haptics ? "1" : "0");
+    sf_setting_write("touch_lr", s_t.lr ? "1" : "0");
+    snprintf(buf, sizeof buf, "%d", s_t.macros);
+    sf_setting_write("touch_macros", buf);
+}
+
+void sf_touch_reset_defaults(void)
+{
+    init_config();
+    s_t.mode =
+#ifdef __ANDROID__
+        SF_TOUCH_MODE_AUTO;
+#else
+        SF_TOUCH_MODE_OFF;
+#endif
+    s_t.lr = 1;
+    s_t.haptics = 0;
+    s_t.macros = SF_TOUCH_MACROS_OFF;
+    s_t.scale = 1.0f;
+    s_t.alpha = 1.0f;
+    s_t.layout.w = 0;
+    s_t.cfg_ver++;
+    sf_touch_save_settings();
+}
+
+static int has_gamepad(void)
+{
+    return !getenv("SF_NO_GAMEPADS") && SDL_HasGamepad();
+}
+
 static int touch_visible(void)
 {
-    if (!s_t.on) {
+    if (s_t.mode == SF_TOUCH_MODE_OFF) {
         return 0;
     }
-    if (s_t.auto_hide && !getenv("SF_NO_GAMEPADS") && SDL_HasGamepad()) {
+    if (s_t.mode == SF_TOUCH_MODE_AUTO && s_t.auto_hide && has_gamepad()) {
         return 0;
     }
     return 1;
+}
+
+static int restore_pill_visible(void)
+{
+#ifdef __ANDROID__
+    return s_t.mode == SF_TOUCH_MODE_OFF && !has_gamepad() && s_t.restore_until_ms > SDL_GetTicks();
+#else
+    return 0;
+#endif
 }
 
 static void vibrate(int ms)
@@ -348,9 +587,11 @@ unsigned sf_touch_read(void)
     int w = 0;
     int h = 0;
     int i;
+    int total_fingers = 0;
+    int vis;
     unsigned held = 0;
     init_config();
-    if (!touch_visible() || !win) {
+    if (!win) {
         s_t.held = 0;
         s_t.prev_held = 0;
         return 0;
@@ -359,20 +600,64 @@ unsigned sf_touch_read(void)
     if (w <= 0 || h <= 0) {
         return 0;
     }
-    if (w != s_t.layout.w || h != s_t.layout.h) {
-        sf_touch_compute_layout(&s_t.layout, w, h, s_t.scale, s_t.lr);
+    vis = touch_visible();
+    if (vis && (w != s_t.layout.w || h != s_t.layout.h)) {
+        sf_touch_compute_layout_ex(&s_t.layout, w, h, s_t.scale, s_t.lr, s_t.macros);
     }
     devs = SDL_GetTouchDevices(&nd);
     for (i = 0; devs && i < nd; i++) {
         int nf = 0;
         SDL_Finger **f = SDL_GetTouchFingers(devs[i], &nf);
         int k;
-        for (k = 0; f && k < nf; k++) {
-            held |= sf_touch_hit_test(&s_t.layout, f[k]->x * (float)w, f[k]->y * (float)h);
+        total_fingers += nf;
+        if (vis) {
+            for (k = 0; f && k < nf; k++) {
+                held |= sf_touch_hit_test(&s_t.layout, f[k]->x * (float)w, f[k]->y * (float)h);
+            }
+        } else if (s_t.mode == SF_TOUCH_MODE_OFF && !has_gamepad() && nf > 0) {
+            uint64_t now = SDL_GetTicks();
+            float pill_w = (float)w * 0.14f;
+            float pill_h = (float)h * 0.10f;
+            if (pill_w < 110.f) {
+                pill_w = 110.f;
+            }
+            if (pill_h < 56.f) {
+                pill_h = 56.f;
+            }
+            for (k = 0; f && k < nf; k++) {
+                float fx = f[k]->x * (float)w;
+                float fy = f[k]->y * (float)h;
+                if (!s_t.restore_prev_down && s_t.restore_until_ms > now && fx >= (float)w - pill_w && fy <= pill_h) {
+                    sf_touch_set_mode(SF_TOUCH_MODE_AUTO);
+                    sf_display_save();
+                    vibrate(20);
+                    sf_hud_toast("TOUCH PAD ON", 2500);
+                    s_t.restore_until_ms = 0;
+                    break;
+                }
+            }
+            if (s_t.mode == SF_TOUCH_MODE_OFF) {
+                s_t.restore_until_ms = now + 4000;
+            }
         }
         SDL_free(f);
     }
     SDL_free(devs);
+    s_t.restore_prev_down = total_fingers > 0;
+#ifdef __ANDROID__
+    if (s_t.mode == SF_TOUCH_MODE_OFF && sf_touch_rescue_tick(&s_t.rescue, total_fingers, SDL_GetTicks(), 1200)) {
+        sf_touch_set_mode(SF_TOUCH_MODE_AUTO);
+        sf_display_save();
+        vibrate(30);
+        sf_hud_toast("TOUCH PAD ON", 2500);
+        s_t.restore_until_ms = 0;
+    }
+#endif
+    if (!vis) {
+        s_t.held = 0;
+        s_t.prev_held = 0;
+        return 0;
+    }
     if (sf_touch_should_haptic(s_t.prev_held, held, s_t.haptics)) {
         vibrate(15);
     }
@@ -469,67 +754,78 @@ static void arrow(float cx, float cy, float dx, float dy, float size, const uint
     }
 }
 
-static void draw(void)
+int sf_touch_overlay_state(uint32_t *sig_out)
+{
+    int vis;
+    int pill;
+    uint32_t sig = 0;
+    init_config();
+    vis = touch_visible() && s_t.layout.count > 0;
+    pill = !vis && restore_pill_visible();
+    if (vis) {
+        sig = 0x10000000u ^ s_t.held ^ (s_t.cfg_ver << 16);
+    } else if (pill) {
+        sig = 0x20000000u ^ (s_t.cfg_ver << 16);
+    }
+    if (sig_out) {
+        *sig_out = sig;
+    }
+    return vis || pill;
+}
+
+void sf_touch_overlay_draw(uint8_t *rgba, int pic_w, int pic_h)
 {
     static const uint8_t white[3] = { 255, 255, 255 };
-    float k;
+    static const uint8_t pill_rgb[3] = { 70, 140, 230 };
+    float k = 0.5f;
     int i;
-    s_t.pic_w = s_t.layout.w / 2;
-    s_t.pic_h = s_t.layout.h / 2;
-    free(s_t.pic);
-    s_t.pic = NULL;
-    if (s_t.pic_w <= 0 || s_t.pic_h <= 0) {
+    if (!rgba || pic_w <= 0 || pic_h <= 0) {
         return;
     }
-    s_t.pic = calloc((size_t)s_t.pic_w * (size_t)s_t.pic_h, 4);
-    if (!s_t.pic) {
-        return;
-    }
-    k = 0.5f; /* the picture is half the window */
-    for (i = 0; i < s_t.layout.count; i++) {
-        const SfTouchCtl *c = &s_t.layout.ctl[i];
-        float x = c->x * k;
-        float y = c->y * k;
-        float r = c->r * k;
-        if (c->kind == SF_TOUCH_CTL_DPAD) {
-            static const int dirs[4][3] = { { 0, -1, TOUCH_UP }, { 0, 1, TOUCH_DOWN }, { -1, 0, TOUCH_LEFT },
-                                            { 1, 0, TOUCH_RIGHT } };
-            int d;
-            disc(x, y, r, c->rgb, scale_alpha(40, s_t.alpha), scale_alpha(110, s_t.alpha));
-            for (d = 0; d < 4; d++) {
-                int held = (s_t.held & (unsigned)dirs[d][2]) != 0;
-                arrow(x + dirs[d][0] * r * 0.62f, y + dirs[d][1] * r * 0.62f, (float)dirs[d][0], (float)dirs[d][1],
-                      r * 0.36f, white, scale_alpha(held ? 230 : 120, s_t.alpha));
+    s_t.pic = rgba;
+    s_t.pic_w = pic_w;
+    s_t.pic_h = pic_h;
+    if (touch_visible() && s_t.layout.count > 0) {
+        for (i = 0; i < s_t.layout.count; i++) {
+            const SfTouchCtl *c = &s_t.layout.ctl[i];
+            float x = c->x * k;
+            float y = c->y * k;
+            float r = c->r * k;
+            if (c->kind == SF_TOUCH_CTL_DPAD) {
+                static const int dirs[4][3] = { { 0, -1, TOUCH_UP }, { 0, 1, TOUCH_DOWN }, { -1, 0, TOUCH_LEFT },
+                                                { 1, 0, TOUCH_RIGHT } };
+                int d;
+                disc(x, y, r, c->rgb, scale_alpha(40, s_t.alpha), scale_alpha(110, s_t.alpha));
+                for (d = 0; d < 4; d++) {
+                    int held = (s_t.held & (unsigned)dirs[d][2]) != 0;
+                    arrow(x + dirs[d][0] * r * 0.62f, y + dirs[d][1] * r * 0.62f, (float)dirs[d][0],
+                          (float)dirs[d][1], r * 0.36f, white, scale_alpha(held ? 230 : 120, s_t.alpha));
+                }
+            } else {
+                int held = (s_t.held & c->bit) != 0;
+                float dr = held ? r * 0.94f : r;
+                float px = fmaxf(1.f, fminf(dr * 0.1f, dr * 1.5f / (8.f * (float)strlen(c->label))));
+                disc(x, y, dr, c->rgb, scale_alpha(held ? 170 : 70, s_t.alpha),
+                     scale_alpha(held ? 240 : 150, s_t.alpha));
+                label(x, y, c->label, px, white, scale_alpha(held ? 255 : 200, s_t.alpha));
             }
-        } else {
-            int held = (s_t.held & c->bit) != 0;
-            /* the label as large as fits: a letter at a fifth of the disc */
-            float px = fmaxf(1.f, fminf(r * 0.1f, r * 1.5f / (8.f * (float)strlen(c->label))));
-            disc(x, y, r, c->rgb, scale_alpha(held ? 170 : 70, s_t.alpha), scale_alpha(held ? 240 : 150, s_t.alpha));
-            label(x, y, c->label, px, white, scale_alpha(held ? 255 : 200, s_t.alpha));
         }
+    } else if (restore_pill_visible()) {
+        float r = fmaxf(16.f, fminf((float)pic_w, (float)pic_h) * 0.05f);
+        float x = (float)pic_w - r - 8.f;
+        float y = r + 8.f;
+        float px = fmaxf(1.f, r * 1.5f / (8.f * 5.f));
+        disc(x, y, r, pill_rgb, 150, 220);
+        label(x, y, "TOUCH", px, white, 240);
     }
-    s_t.drawn_held = s_t.held;
-    s_t.drawn_w = s_t.layout.w;
-    s_t.drawn_h = s_t.layout.h;
-    s_t.version++;
+    s_t.pic = NULL;
+    s_t.pic_w = 0;
+    s_t.pic_h = 0;
 }
 
 void sf_touch_frame(void)
 {
-    SfDrawList *l = sf_gfx_list();
-    init_config();
-    if (!touch_visible() || s_t.layout.count == 0) {
-        l->overlay = NULL;
-        return;
-    }
-    if (!s_t.pic || s_t.drawn_held != s_t.held || s_t.drawn_w != s_t.layout.w || s_t.drawn_h != s_t.layout.h) {
-        draw();
-    }
-    l->overlay = s_t.pic;
-    l->overlay_w = s_t.pic_w;
-    l->overlay_h = s_t.pic_h;
-    l->overlay_version = s_t.version;
+    sf_overlay_frame();
 }
 
 #endif /* SF_TOUCH_PURE_TEST */

@@ -198,26 +198,6 @@ static const KeyBinding k_keys_default[KEY_COUNT] = {
 static KeyBinding s_keys[KEY_COUNT];
 static int s_block; /* the keyboard page is open: the game sees nothing pressed */
 
-/* config/host.sqlite, the same file as the window. */
-static int host_db(char *out, size_t n)
-{
-    char base[4096];
-    int wrote;
-    if (sf_exe_dir(base, sizeof base) != 0) {
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config", base);
-    if (wrote < 0 || (size_t)wrote >= n) {
-        return -1;
-    }
-    if (mkdir(out, 0755) != 0 && errno != EEXIST) {
-        fprintf(stderr, "input: %s: %s\n", out, strerror(errno));
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config/host.sqlite", base);
-    return wrote < 0 || (size_t)wrote >= n ? -1 : 0;
-}
-
 void sf_keys_default(void)
 {
     memcpy(s_keys, k_keys_default, sizeof s_keys);
@@ -234,7 +214,7 @@ static void keys_load(void)
     int r;
     int i;
     sf_keys_default();
-    if (host_db(path, sizeof path) != 0) {
+    if (sf_host_db_path(path, sizeof path) != 0) {
         return;
     }
     r = sf_store_read_keys(path, k_key_name, values, KEY_COUNT);
@@ -261,7 +241,7 @@ int sf_keys_save(void)
     char path[4096 + 64];
     const char *values[KEY_COUNT];
     int i;
-    if (host_db(path, sizeof path) != 0) {
+    if (sf_host_db_path(path, sizeof path) != 0) {
         return -1;
     }
     for (i = 0; i < KEY_COUNT; i++) {
@@ -453,6 +433,9 @@ static void read_keyboard(XbGamepad *x)
             x->buttons |= s_keys[i].target;
         }
     }
+    if (k[SDL_SCANCODE_AC_BACK]) {
+        x->buttons |= XB_BACK;
+    }
 }
 
 static void read_gamepad(SDL_Gamepad *g, XbGamepad *x)
@@ -569,8 +552,20 @@ static void read_one(int i, const XbGamepad *x)
  * SF_REPLAY=PATH plays such a file back in place of the devices. The game
  * is deterministic in its inputs, so a replay reproduces the session. */
 #define RECORD_MAGIC "SF3I"
+#define RECORD_CAP_BYTES (32u * 1024u * 1024u)
 
 static FILE *s_record;
+static size_t s_record_bytes;
+static int s_record_capped;
+
+void sf_input_shutdown(void)
+{
+    if (s_record) {
+        fflush(s_record);
+        fclose(s_record);
+        s_record = NULL;
+    }
+}
 
 static void record_open(void)
 {
@@ -578,6 +573,7 @@ static void record_open(void)
     char base[4096];
     char path[4096 + 64];
     const char *replay = getenv("SF_REPLAY");
+    const char *rec_env;
     if (tried) {
         return;
     }
@@ -600,12 +596,16 @@ static void record_open(void)
         return;
     }
     snprintf(path, sizeof path, "%s/data/last_session.input", base);
-    if (getenv("SF_RECORD")) {
-        snprintf(path, sizeof path, "%s", getenv("SF_RECORD")); /* tests keep theirs apart */
+    rec_env = getenv("SF_RECORD");
+    if (rec_env) {
+        snprintf(path, sizeof path, "%s", rec_env); /* tests keep theirs apart */
     }
+    s_record_capped = rec_env == NULL;
+    s_record_bytes = 0;
     s_record = fopen(path, "wb");
     if (s_record) {
         fwrite(RECORD_MAGIC, 4, 1, s_record);
+        s_record_bytes = 4;
     }
 }
 
@@ -701,9 +701,10 @@ void xb_PADRead(void)
                 x[i].connected = c;
             }
         }
-        if (s_record) {
-            fwrite(x, sizeof x, 1, s_record);
-            fflush(s_record);
+        if (s_record && (!s_record_capped || s_record_bytes + sizeof x <= RECORD_CAP_BYTES)) {
+            if (fwrite(x, sizeof x, 1, s_record) == 1) {
+                s_record_bytes += sizeof x;
+            }
         }
     }
     if (s_tape_on && s_tape_n < TAPE_MAX) {

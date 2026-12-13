@@ -278,6 +278,44 @@ static void test_haptic_rising_edge(void)
     expect(sf_touch_should_haptic(0, 0, 1) == 0, "idle touch does not vibrate");
 }
 
+static void test_macros_and_rescue(void)
+{
+    SfTouchLayout l;
+    const SfTouchCtl *b3p;
+    const SfTouchCtl *b3k;
+    const SfTouchCtl *bth;
+    const SfTouchCtl *boh;
+    SfTouchRescue r = { 0, 0 };
+
+    sf_touch_compute_layout_ex(&l, 1920, 1080, 1.0f, 1, SF_TOUCH_MACROS_ALL);
+    expect(l.count == 15, "landscape with L/R and ALL macros has 15 controls");
+    check_bounds(&l, "landscape macro controls stay inside window");
+    b3p = find_ctl(&l, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_Y | TOUCH_WHITE);
+    b3k = find_ctl(&l, SF_TOUCH_CTL_BUTTON, TOUCH_A | TOUCH_B | TOUCH_BLACK);
+    bth = find_ctl(&l, SF_TOUCH_CTL_BUTTON, TOUCH_X | TOUCH_A);
+    boh = find_ctl(&l, SF_TOUCH_CTL_BUTTON, TOUCH_Y | TOUCH_B);
+    expect(b3p != NULL && sf_touch_hit_test(&l, b3p->x, b3p->y) == (TOUCH_X | TOUCH_Y | TOUCH_WHITE),
+           "3P macro hits X|Y|WHITE");
+    expect(b3k != NULL && sf_touch_hit_test(&l, b3k->x, b3k->y) == (TOUCH_A | TOUCH_B | TOUCH_BLACK),
+           "3K macro hits A|B|BLACK");
+    expect(bth != NULL && sf_touch_hit_test(&l, bth->x, bth->y) == (TOUCH_X | TOUCH_A), "TH macro hits X|A");
+    expect(boh != NULL && sf_touch_hit_test(&l, boh->x, boh->y) == (TOUCH_Y | TOUCH_B), "OH macro hits Y|B");
+
+    sf_touch_compute_layout_ex(&l, 1080, 1920, 1.0f, 1, SF_TOUCH_MACROS_EX);
+    expect(l.count == 13, "portrait with L/R and EX macros has 13 controls");
+    check_bounds(&l, "portrait macro controls stay inside window");
+
+    /* 3-finger rescue state machine */
+    expect(sf_touch_rescue_tick(&r, 2, 100, 1200) == 0, "2 fingers never triggers rescue");
+    expect(sf_touch_rescue_tick(&r, 3, 500, 1200) == 0, "3 fingers starts timer");
+    expect(sf_touch_rescue_tick(&r, 3, 1699, 1200) == 0, "3 fingers below threshold does not trigger");
+    expect(sf_touch_rescue_tick(&r, 3, 1700, 1200) == 1, "3 fingers at threshold triggers once");
+    expect(sf_touch_rescue_tick(&r, 3, 2500, 1200) == 0, "continued hold does not re-trigger");
+    expect(sf_touch_rescue_tick(&r, 1, 2600, 1200) == 0, "lifting fingers resets rescue");
+    expect(sf_touch_rescue_tick(&r, 3, 3000, 1200) == 0, "new 3-finger hold restarts timer");
+    expect(sf_touch_rescue_tick(&r, 3, 4200, 1200) == 1, "new 3-finger hold triggers again");
+}
+
 int main(void)
 {
     test_clamping();
@@ -286,5 +324,6 @@ int main(void)
     test_dpad_8way();
     test_buttons_hit();
     test_haptic_rising_edge();
+    test_macros_and_rescue();
     return g_fail ? 1 : 0;
 }

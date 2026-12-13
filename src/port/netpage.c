@@ -7,6 +7,7 @@
  * each player's pad is late, the host's for both. config/host.sqlite
  * keeps the address and the delay. The game itself is src/port/net.c. */
 
+#include "port/hud.h"
 #include "port/port.h"
 #include "port/relay_wire.h"
 
@@ -62,18 +63,12 @@ static char *edit_buf(void)
 
 static void put(int x, int y, const char *s, int col)
 {
-    char buf[64];
-    size_t i;
-    for (i = 0; s[i] && i + 1 < sizeof buf; i++) {
-        buf[i] = (char)(s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]);
-    }
-    buf[i] = 0;
-    SSPutStr_Bigger((u16)x, (u16)y, (u8)col, (s8 *)buf, 1.0f, 0, 1);
+    sf_menu_put(x, y, s, 1.0f, col, 1);
 }
 
 static void put_centred(int y, const char *s, int col)
 {
-    put((int)(192 - strlen(s) * 4), y, s, col);
+    sf_menu_put_centred(y, s, 1.0f, col, 1);
 }
 
 static void note(const char *s)
@@ -224,94 +219,20 @@ static void edit_input(u16 sw)
     }
 }
 
-/* A touch in the game picture, as the menu's 384x224 screen. -1 when the
- * finger is not down. */
-static int touch_menu(float *mx, float *my)
-{
-    SDL_Window *win = sf_video_window();
-    SDL_TouchID *devs;
-    int nd = 0;
-    int w = 0;
-    int h = 0;
-    int i;
-    float aspect;
-    float frame_w;
-    float frame_h;
-    float lx;
-    float ly;
-    if (!win) {
-        return 0;
-    }
-    SDL_GetWindowSizeInPixels(win, &w, &h);
-    if (w <= 0 || h <= 0) {
-        return 0;
-    }
-    aspect = sf_display_aspect();
-    frame_w = (float)w;
-    frame_h = (float)h;
-    if (aspect > 0.f) {
-        frame_h = frame_w / aspect;
-        if (frame_h > (float)h) {
-            frame_h = (float)h;
-            frame_w = frame_h * aspect;
-        }
-    }
-    lx = ((float)w - frame_w) / 2.f;
-    ly = ((float)h - frame_h) / 2.f;
-    devs = SDL_GetTouchDevices(&nd);
-    for (i = 0; devs && i < nd; i++) {
-        int nf = 0;
-        SDL_Finger **f = SDL_GetTouchFingers(devs[i], &nf);
-        int k;
-        for (k = 0; f && k < nf; k++) {
-            float x = f[k]->x * (float)w;
-            float y = f[k]->y * (float)h;
-            if (x < lx || y < ly || x >= lx + frame_w || y >= ly + frame_h) {
-                continue;
-            }
-            *mx = (x - lx) / frame_w * 384.f;
-            *my = (y - ly) / frame_h * 224.f;
-            SDL_free(f);
-            SDL_free(devs);
-            return 1;
-        }
-        SDL_free(f);
-    }
-    SDL_free(devs);
-    return 0;
-}
-
 /* The lobby row under a finger that just went down, or -1. */
 static int lobby_touch_row(int n)
 {
     static int held;
-    float mx = 0.f;
-    float my = 0.f;
-    int down;
+    int ys[LOBBY_VIEW_MAX];
     int i;
-    int row = -1;
     if (n <= 0) {
         held = 0;
         return -1;
     }
-    down = touch_menu(&mx, &my);
-    if (!down) {
-        held = 0;
-        return -1;
+    for (i = 0; i < n && i < LOBBY_VIEW_MAX; i++) {
+        ys[i] = 56 + i * 16;
     }
-    if (held || mx < 32.f || mx > 368.f) {
-        held = 1;
-        return -1;
-    }
-    for (i = 0; i < n; i++) {
-        float y = 56.f + (float)i * 16.f;
-        if (my >= y - 4.f && my < y + 14.f) {
-            row = i;
-            break;
-        }
-    }
-    held = 1;
-    return row;
+    return sf_menu_touch_row(ys, n < LOBBY_VIEW_MAX ? n : LOBBY_VIEW_MAX, 14, &held);
 }
 
 static int lobby_total(int *lan_out, int *net_out)
@@ -472,7 +393,12 @@ static void draw(void)
     case PG_CALLING:
         if ((s_pg.frame >> 4) & 1) {
             snprintf(line, sizeof line, "CALLING %s", s_pg.address);
-            put_centred(176, line, COL_CURSOR);
+            put_centred(174, line, COL_CURSOR);
+        }
+        if (sf_net_rtt_ms() > 0) {
+            int rtt = sf_net_rtt_ms();
+            snprintf(line, sizeof line, "PING %dMS  SUGGESTED DELAY: %dF", rtt, sf_net_suggested_delay(rtt));
+            put_centred(190, line, COL_VALUE);
         }
         put_centred(208, "B: CANCEL", COL_VALUE);
         break;
@@ -585,6 +511,19 @@ int sf_net_page(int start)
         }
         break;
     default:
+        {
+            static const int k_list_ys[ROWS] = { 44, 60, 76, 92, 108, 124, 144 };
+            static int list_touch_held;
+            int tapped = sf_menu_touch_row(k_list_ys, ROWS, 14, &list_touch_held);
+            if (tapped >= 0) {
+                s_pg.row = tapped;
+                if (tapped == ROW_DELAY) {
+                    sw = 8;
+                } else {
+                    sw = 0x100;
+                }
+            }
+        }
         if (sw & 1) {
             s_pg.row = (s_pg.row + ROWS - 1) % ROWS;
             SE_cursor_move();

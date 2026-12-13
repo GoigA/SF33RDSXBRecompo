@@ -36,24 +36,6 @@ static int s_restart;
 
 void SE_selected(void);
 
-static int host_db(char *out, size_t n)
-{
-    char base[4096];
-    int wrote;
-    if (sf_exe_dir(base, sizeof base) != 0) {
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config", base);
-    if (wrote < 0 || (size_t)wrote >= n) {
-        return -1;
-    }
-    if (mkdir(out, 0755) != 0 && errno != EEXIST) {
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config/host.sqlite", base);
-    return wrote < 0 || (size_t)wrote >= n ? -1 : 0;
-}
-
 /* The game's variables as the choice has them. */
 static void apply(void)
 {
@@ -71,7 +53,7 @@ static void apply(void)
 int sf_setting_read(const char *name, char *value, unsigned n)
 {
     char path[4096 + 64];
-    if (host_db(path, sizeof path) != 0) {
+    if (sf_host_db_path(path, sizeof path) != 0) {
         return -1;
     }
     return sf_store_read_setting(path, name, value, n);
@@ -80,7 +62,7 @@ int sf_setting_read(const char *name, char *value, unsigned n)
 void sf_setting_write(const char *name, const char *value)
 {
     char path[4096 + 64];
-    if (host_db(path, sizeof path) == 0) {
+    if (sf_host_db_path(path, sizeof path) == 0) {
         sf_store_write_setting(path, name, value);
     }
 }
@@ -90,7 +72,7 @@ void sf_language_init(void)
 {
     char path[4096 + 64];
     char value[32];
-    if (host_db(path, sizeof path) == 0 && sf_store_read_setting(path, "language", value, sizeof value) == 0) {
+    if (sf_host_db_path(path, sizeof path) == 0 && sf_store_read_setting(path, "language", value, sizeof value) == 0) {
         s_japanese = strcmp(value, "japanese") == 0;
     }
     apply();

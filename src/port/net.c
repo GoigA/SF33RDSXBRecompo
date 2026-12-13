@@ -158,6 +158,7 @@ static struct {
     uint32_t rhash;
 
     int stall_wait;
+    int rollback_count;
     Uint32 rtt_ms;
     Uint32 echo;
 
@@ -1636,6 +1637,21 @@ const char *sf_net_status(void)
     return s_n.status;
 }
 
+int sf_net_rtt_ms(void)
+{
+    return (int)s_n.rtt_ms;
+}
+
+int sf_net_delay(void)
+{
+    return s_n.delay;
+}
+
+int sf_net_rollbacks(void)
+{
+    return s_n.rollback_count;
+}
+
 /* The host's settings for the session's start-up (src/port/save.c). */
 int sf_net_settings(struct _SAVE_W *sw, SystemDir *dir)
 {
@@ -1780,6 +1796,7 @@ void sf_net_tick(void)
         int target = s_n.mismatch - 1;
         int to = s_n.cur;
         s_n.mismatch = 0;
+        s_n.rollback_count++;
         if (s_n.menu_at > target) {
             s_n.menu_at = 0; /* that frame is run again: it may go otherwise */
         }

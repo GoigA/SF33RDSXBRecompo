@@ -13,7 +13,9 @@
  *   pressed, so a session recording stays a faithful replay. */
 
 #include "host/compat.h"
+#include "port/hud.h"
 #include "port/port.h"
+#include "port/touch.h"
 
 #include "types.h"
 #include "structs.h"
@@ -29,6 +31,7 @@
 
 extern const s8 *Menu_Letter_Data[2][71]; /* 67 to 69: the window rows, 70 LANGUAGE */
 extern struct _TASK task[11];
+extern MPP mpp_w;
 extern u8 No_Trans;
 extern const s16 Fade_Pos_tbl[8];
 extern f32 PrioBase[];
@@ -49,7 +52,7 @@ enum { COL_TEXT = 6, COL_CURSOR = 4, COL_VALUE = 9, COL_TITLE = 0x109 };
 
 /* The game's 384-pixel-wide screen; the menu font is 8 pixels a letter.
  * COL_TITLE is palette 9 with the training menu's title shading. */
-static void put_text(int x, int y, const char *s, float sc, int col, int prio)
+void sf_menu_put(int x, int y, const char *s, float sc, int col, int prio)
 {
     char buf[64];
     size_t i;
@@ -64,9 +67,104 @@ static void put_text(int x, int y, const char *s, float sc, int col, int prio)
     }
 }
 
+void sf_menu_put_centred(int y, const char *s, float sc, int col, int prio)
+{
+    sf_menu_put((int)(192.0f - (float)strlen(s) * 4.0f * sc), y, s, sc, col, prio);
+}
+
+int sf_menu_touch_pos(float *mx, float *my)
+{
+    SDL_Window *win = sf_video_window();
+    SDL_TouchID *devs;
+    int nd = 0;
+    int w = 0;
+    int h = 0;
+    int i;
+    float aspect;
+    float frame_w;
+    float frame_h;
+    float lx;
+    float ly;
+    if (!win || !mx || !my) {
+        return 0;
+    }
+    SDL_GetWindowSizeInPixels(win, &w, &h);
+    if (w <= 0 || h <= 0) {
+        return 0;
+    }
+    aspect = sf_display_aspect();
+    frame_w = (float)w;
+    frame_h = (float)h;
+    if (aspect > 0.f) {
+        frame_h = frame_w / aspect;
+        if (frame_h > (float)h) {
+            frame_h = (float)h;
+            frame_w = frame_h * aspect;
+        }
+    }
+    lx = ((float)w - frame_w) / 2.f;
+    ly = ((float)h - frame_h) / 2.f;
+    devs = SDL_GetTouchDevices(&nd);
+    for (i = 0; devs && i < nd; i++) {
+        int nf = 0;
+        SDL_Finger **f = SDL_GetTouchFingers(devs[i], &nf);
+        int k;
+        for (k = 0; f && k < nf; k++) {
+            float x = f[k]->x * (float)w;
+            float y = f[k]->y * (float)h;
+            if (x < lx || y < ly || x >= lx + frame_w || y >= ly + frame_h) {
+                continue;
+            }
+            *mx = (x - lx) / frame_w * 384.f;
+            *my = (y - ly) / frame_h * 224.f;
+            SDL_free(f);
+            SDL_free(devs);
+            return 1;
+        }
+        SDL_free(f);
+    }
+    SDL_free(devs);
+    return 0;
+}
+
+int sf_menu_touch_row(const int *row_ys, int count, int row_h, int *held_state)
+{
+    float mx = 0.f;
+    float my = 0.f;
+    int down;
+    int i;
+    int row = -1;
+    if (!row_ys || count <= 0 || !held_state) {
+        return -1;
+    }
+    down = sf_menu_touch_pos(&mx, &my);
+    if (!down) {
+        *held_state = 0;
+        return -1;
+    }
+    if (*held_state || mx < 24.f || mx > 368.f) {
+        *held_state = 1;
+        return -1;
+    }
+    for (i = 0; i < count; i++) {
+        float y = (float)row_ys[i];
+        if (my >= y - 3.f && my < y + (float)row_h) {
+            row = i;
+            break;
+        }
+    }
+    *held_state = 1;
+    return row;
+}
+
+static void put_text(int x, int y, const char *s, float sc, int col, int prio)
+{
+    sf_menu_put(x, y, s, sc, col, prio);
+}
+
 static void put_centred(int y, const char *s, float sc, int col, int prio)
 {
-    put_text((int)(192.0f - (float)strlen(s) * 4.0f * sc), y, s, sc, col, prio);
+    sf_menu_put_centred(y, s, sc, col, prio);
 }
 
 /* ---- retail's tone-down, as the pause and training menus draw it ---- */
@@ -615,33 +713,301 @@ static void language_prompt(const bool *k)
     draw_yes_no(138);
 }
 
+/* ---- the port settings page (HUD, input history, touch controls) ---- */
+
+enum {
+    PS_PERF_HUD,
+    PS_INHIST,
+#ifdef __ANDROID__
+    PS_TOUCH_MODE,
+    PS_TOUCH_SCALE,
+    PS_TOUCH_ALPHA,
+    PS_TOUCH_HAPTICS,
+    PS_TOUCH_LR,
+    PS_TOUCH_MACROS,
+#endif
+    PS_DEFAULT,
+    PS_EXIT,
+    PS_ROWS
+};
+
+static int s_port_open;
+static int s_port_row;
+static int s_port_hold;
+static int s_port_touch_held;
+static int s_port_hint_held;
+static int s_port_pad_prev[6]; /* up, down, left, right, a, b */
+
+static int on_port_settings_host(void)
+{
+    const struct _TASK *t = &task[3];
+    return t->condition != 0 && t->r_no[0] == 0 && (t->r_no[1] == 9 || t->r_no[1] == 10) && t->r_no[2] == 3;
+}
+
+static void port_step(int row, int dir)
+{
+    switch (row) {
+    case PS_PERF_HUD:
+        sf_hud_set_mode((sf_hud_mode() + 3 + dir) % 3);
+        SE_dir_cursor_move();
+        break;
+    case PS_INHIST:
+        sf_hud_set_inhist(!sf_hud_inhist_on());
+        SE_dir_cursor_move();
+        break;
+#ifdef __ANDROID__
+    case PS_TOUCH_MODE:
+        sf_touch_set_mode((sf_touch_mode() + 3 + dir) % 3);
+        sf_display_save();
+        SE_dir_cursor_move();
+        break;
+    case PS_TOUCH_SCALE: {
+        int pct = (int)(sf_touch_scale() * 100.f + 0.5f) + dir * 10;
+        if (pct < 70) {
+            pct = 150;
+        } else if (pct > 150) {
+            pct = 70;
+        }
+        sf_touch_set_scale((float)pct / 100.f);
+        sf_touch_save_settings();
+        SE_dir_cursor_move();
+        break;
+    }
+    case PS_TOUCH_ALPHA: {
+        int pct = (int)(sf_touch_alpha() * 100.f + 0.5f) + dir * 10;
+        if (pct < 20) {
+            pct = 100;
+        } else if (pct > 100) {
+            pct = 20;
+        }
+        sf_touch_set_alpha((float)pct / 100.f);
+        sf_touch_save_settings();
+        SE_dir_cursor_move();
+        break;
+    }
+    case PS_TOUCH_HAPTICS:
+        sf_touch_set_haptics(!sf_touch_haptics());
+        sf_touch_save_settings();
+        SE_dir_cursor_move();
+        break;
+    case PS_TOUCH_LR:
+        sf_touch_set_lr(!sf_touch_lr());
+        sf_touch_save_settings();
+        SE_dir_cursor_move();
+        break;
+    case PS_TOUCH_MACROS:
+        sf_touch_set_macros((sf_touch_macros() + 4 + dir) % 4);
+        sf_touch_save_settings();
+        SE_dir_cursor_move();
+        break;
+#endif
+    case PS_DEFAULT:
+        sf_hud_reset_defaults();
+        sf_touch_reset_defaults();
+        sf_display_save();
+        SE_selected();
+        break;
+    case PS_EXIT:
+        s_port_open = 0;
+        s_port_hold = 1;
+        SE_selected();
+        break;
+    default:
+        break;
+    }
+}
+
+static void port_value_text(int row, char *out, size_t n)
+{
+    switch (row) {
+    case PS_PERF_HUD: {
+        int m = sf_hud_mode();
+        snprintf(out, n, "%s", m == SF_HUD_FPS ? "FPS" : m == SF_HUD_FPS_NET ? "FPS + NET" : "OFF");
+        break;
+    }
+    case PS_INHIST:
+        snprintf(out, n, "%s", sf_hud_inhist_on() ? "ON (OFFLINE)" : "OFF");
+        break;
+#ifdef __ANDROID__
+    case PS_TOUCH_MODE: {
+        int m = sf_touch_mode();
+        snprintf(out, n, "%s", m == SF_TOUCH_MODE_ON ? "ON" : m == SF_TOUCH_MODE_OFF ? "OFF" : "AUTO");
+        break;
+    }
+    case PS_TOUCH_SCALE:
+        snprintf(out, n, "%d%%", (int)(sf_touch_scale() * 100.f + 0.5f));
+        break;
+    case PS_TOUCH_ALPHA:
+        snprintf(out, n, "%d%%", (int)(sf_touch_alpha() * 100.f + 0.5f));
+        break;
+    case PS_TOUCH_HAPTICS:
+        snprintf(out, n, "%s", sf_touch_haptics() ? "ON" : "OFF");
+        break;
+    case PS_TOUCH_LR:
+        snprintf(out, n, "%s", sf_touch_lr() ? "ON" : "OFF");
+        break;
+    case PS_TOUCH_MACROS: {
+        int m = sf_touch_macros();
+        snprintf(out, n, "%s",
+                 m == SF_TOUCH_MACROS_EX   ? "3P/3K" :
+                 m == SF_TOUCH_MACROS_TECH ? "TH/OH" :
+                 m == SF_TOUCH_MACROS_ALL  ? "ALL" : "OFF");
+        break;
+    }
+#endif
+    default:
+        out[0] = 0;
+        break;
+    }
+}
+
+static void port_page_draw(void)
+{
+    static const char *const k_labels[PS_ROWS] = {
+        "PERF HUD",
+        "INPUT HISTORY",
+#ifdef __ANDROID__
+        "TOUCH PAD",
+        "TOUCH SCALE",
+        "TOUCH OPACITY",
+        "TOUCH HAPTICS",
+        "TOUCH L/R",
+        "TOUCH MACROS",
+#endif
+        "DEFAULT SETTING",
+        "EXIT",
+    };
+    int i;
+    xb_ToneDownCopy(0xE8, 2);
+    Akaobi();
+    put_text(0x64, 0x14, "PORT SETTINGS", 1.5f, COL_TITLE, 1);
+    for (i = 0; i < PS_ROWS; i++) {
+        int y = 44 + i * 15;
+        int on = i == s_port_row;
+        char val[32];
+        put_text(36, y, k_labels[i], 1.0f, on ? COL_CURSOR : COL_TEXT, 1);
+        port_value_text(i, val, sizeof val);
+        if (val[0]) {
+            put_text(216, y, val, 1.0f, on ? COL_CURSOR : COL_VALUE, 1);
+        }
+    }
+    put_centred(208, "LEFT/RIGHT: CHANGE   B/ESC: BACK", 1.0f, COL_VALUE, 1);
+}
+
+static void port_page_input(const bool *k)
+{
+    int ys[PS_ROWS];
+    int tapped;
+    int i;
+    int up = (k[SDL_SCANCODE_UP] && !s_prev[SDL_SCANCODE_UP]) || (pad_held(SDL_GAMEPAD_BUTTON_DPAD_UP) && !s_port_pad_prev[0]);
+    int down = (k[SDL_SCANCODE_DOWN] && !s_prev[SDL_SCANCODE_DOWN]) || (pad_held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) && !s_port_pad_prev[1]);
+    int left = (k[SDL_SCANCODE_LEFT] && !s_prev[SDL_SCANCODE_LEFT]) || (pad_held(SDL_GAMEPAD_BUTTON_DPAD_LEFT) && !s_port_pad_prev[2]);
+    int right = (k[SDL_SCANCODE_RIGHT] && !s_prev[SDL_SCANCODE_RIGHT]) || (pad_held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) && !s_port_pad_prev[3]);
+    int ok = ((k[SDL_SCANCODE_RETURN] && !s_prev[SDL_SCANCODE_RETURN]) ||
+              (k[SDL_SCANCODE_KP_ENTER] && !s_prev[SDL_SCANCODE_KP_ENTER]) ||
+              (pad_held(SDL_GAMEPAD_BUTTON_SOUTH) && !s_port_pad_prev[4]));
+    int back = ((k[SDL_SCANCODE_ESCAPE] && !s_prev[SDL_SCANCODE_ESCAPE]) ||
+                (k[SDL_SCANCODE_F2] && !s_prev[SDL_SCANCODE_F2]) ||
+                (k[SDL_SCANCODE_AC_BACK] && !s_prev[SDL_SCANCODE_AC_BACK]) ||
+                (pad_held(SDL_GAMEPAD_BUTTON_EAST) && !s_port_pad_prev[5]));
+
+    s_port_pad_prev[0] = pad_held(SDL_GAMEPAD_BUTTON_DPAD_UP);
+    s_port_pad_prev[1] = pad_held(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    s_port_pad_prev[2] = pad_held(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    s_port_pad_prev[3] = pad_held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    s_port_pad_prev[4] = pad_held(SDL_GAMEPAD_BUTTON_SOUTH);
+    s_port_pad_prev[5] = pad_held(SDL_GAMEPAD_BUTTON_EAST);
+
+    for (i = 0; i < PS_ROWS; i++) {
+        ys[i] = 44 + i * 15;
+    }
+    tapped = sf_menu_touch_row(ys, PS_ROWS, 13, &s_port_touch_held);
+    if (tapped >= 0) {
+        s_port_row = tapped;
+        port_step(s_port_row, 1);
+        return;
+    }
+
+    if (back) {
+        SE_selected();
+        s_port_open = 0;
+        s_port_hold = 1;
+        return;
+    }
+    if (up) {
+        s_port_row = (s_port_row + PS_ROWS - 1) % PS_ROWS;
+        SE_cursor_move();
+    } else if (down) {
+        s_port_row = (s_port_row + 1) % PS_ROWS;
+        SE_cursor_move();
+    } else if (left) {
+        port_step(s_port_row, -1);
+    } else if (right || ok) {
+        port_step(s_port_row, 1);
+    }
+}
+
 /* Each frame, after the game's tasks and before the frame is drawn. */
 void sf_menu_ext_frame(void)
 {
     static int frame;
+    static int start_prev;
     const bool *k = SDL_GetKeyboardState(NULL);
     int here = on_button_config();
+    int host_ok = on_port_settings_host();
+    int start_now = pad_held(SDL_GAMEPAD_BUTTON_START);
     frame++;
+    if (mpp_w.inGame && !sf_net_active()) {
+        sf_hud_inhist_record_sw(PLsw[0][0]);
+    }
     if (s_open && !here) {
         page_close();
+    }
+    if (s_port_open && !host_ok) {
+        s_port_open = 0;
+        s_port_hold = 1;
     }
     if (s_open) {
         page_input(k);
         if (s_open) {
             page_draw(frame);
         }
-    } else if (here) {
-        put_centred(214, "F1: KEYBOARD CONFIG", 1.0f, COL_VALUE, 1);
+    } else if (s_port_open) {
+        port_page_input(k);
+        if (s_port_open) {
+            port_page_draw();
+        }
+    } else if (host_ok && sf_language_asking() < 0) {
+        int hint_ys[1] = { 200 };
+        int tap_hint = sf_menu_touch_row(hint_ys, 1, 20, &s_port_hint_held);
+        if (here) {
+            put_centred(200, "F1: KEYBOARD CONFIG", 1.0f, COL_VALUE, 1);
+        }
+#ifdef __ANDROID__
+        put_centred(212, "START / TAP: PORT SETTINGS", 1.0f, COL_VALUE, 1);
+#else
+        put_centred(212, "F2 / START: PORT SETTINGS", 1.0f, COL_VALUE, 1);
+#endif
         /* SF_KEYPAGE=FRAME opens it on that frame (tests: no keyboard) */
-        const char *test = getenv("SF_KEYPAGE");
-        if ((k[SDL_SCANCODE_F1] && !s_prev[SDL_SCANCODE_F1] && !sf_input_replaying()) ||
-            (test && atoi(test) == sf_port_frame)) {
-            s_open = 1;
-            s_row = 0;
-            s_waiting = 0;
-            SE_selected();
+        {
+            const char *test = getenv("SF_KEYPAGE");
+            if (here && ((k[SDL_SCANCODE_F1] && !s_prev[SDL_SCANCODE_F1] && !sf_input_replaying()) ||
+                         (test && atoi(test) == sf_port_frame))) {
+                s_open = 1;
+                s_row = 0;
+                s_waiting = 0;
+                SE_selected();
+            } else if (((k[SDL_SCANCODE_F2] && !s_prev[SDL_SCANCODE_F2]) || (start_now && !start_prev) ||
+                        tap_hint == 0) &&
+                       !sf_input_replaying()) {
+                s_port_open = 1;
+                s_port_row = 0;
+                s_port_touch_held = 1;
+                SE_selected();
+            }
         }
     }
+    start_prev = start_now;
     if (ppgScrList.tex && !No_Trans) {
         /* how the last network game ended, over the title a while; a
          * session ends at the start-up state, before the font is loaded */
@@ -660,7 +1026,10 @@ void sf_menu_ext_frame(void)
     if (s_hold && !any_key_down(k)) {
         s_hold = 0;
     }
-    sf_input_block(s_open || s_hold || sf_language_asking() >= 0);
+    if (s_port_hold && !any_key_down(k) && !pad_held(SDL_GAMEPAD_BUTTON_EAST)) {
+        s_port_hold = 0;
+    }
+    sf_input_block(s_open || s_hold || s_port_open || s_port_hold || sf_language_asking() >= 0);
     memcpy(s_prev, k, sizeof s_prev);
 }
 
@@ -783,6 +1152,20 @@ int sf_replay_page(int start, int save)
         return --s_rp.timer > 0 ? 1 : 0;
     }
     sw = rp_pressed(&who);
+    if (s_rp.step == RP_LIST) {
+        static int rp_touch_held;
+        int ys[SF_REPLAY_SLOTS];
+        int i;
+        int tapped;
+        for (i = 0; i < SF_REPLAY_SLOTS; i++) {
+            ys[i] = 50 + i * 15;
+        }
+        tapped = sf_menu_touch_row(ys, SF_REPLAY_SLOTS, 14, &rp_touch_held);
+        if (tapped >= 0) {
+            s_rp.row = tapped;
+            sw = 0x100;
+        }
+    }
     if (s_rp.step == RP_CONFIRM) {
         if (sw & 0x100) {
             s_rp.step = RP_LIST;

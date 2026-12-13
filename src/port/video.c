@@ -2,6 +2,7 @@
  * presented frame per game frame. */
 
 #include "port/gfx.h"
+#include "port/hud.h"
 #include "port/icon_rgba.h"
 #include "port/port.h"
 #include "port/touch.h"
@@ -63,6 +64,8 @@ static struct {
     RtCall call;
     int quit;
     SfDrawList list;
+    uint8_t *overlay_buf;
+    size_t overlay_cap;
     int filter;
     char err[512];
     int failed;
@@ -84,8 +87,9 @@ static int rt_main(void *unused)
             SDL_LockMutex(s_rt.lock);
             s_rt.call.fn = NULL;
         } else if (s_rt.frame) {
+            int filter = s_rt.filter;
             SDL_UnlockMutex(s_rt.lock);
-            sf_render_set_filter(s_renderer, s_rt.filter);
+            sf_render_set_filter(s_renderer, filter);
             if (sf_render_present_list(s_renderer, &s_rt.list, s_rt.err, sizeof s_rt.err) != 0) {
                 s_rt.failed = 1;
             }
@@ -167,6 +171,18 @@ static void rt_stop(void)
     free(s_rt.list.v);
     free(s_rt.list.b);
     memset(&s_rt.list, 0, sizeof s_rt.list);
+    free(s_rt.overlay_buf);
+    s_rt.overlay_buf = NULL;
+    s_rt.overlay_cap = 0;
+    s_rt.quit = 0;
+    if (s_rt.cv) {
+        SDL_DestroyCondition(s_rt.cv);
+        s_rt.cv = NULL;
+    }
+    if (s_rt.lock) {
+        SDL_DestroyMutex(s_rt.lock);
+        s_rt.lock = NULL;
+    }
 }
 
 /* The game's frame into the render thread's list (it is idle). */
@@ -234,20 +250,18 @@ static void rt_copy(const SfDrawList *l)
     if (!l->overlay) {
         o->overlay = NULL;
     } else {
-        static uint8_t *pic;
-        static size_t pic_n;
         size_t n = (size_t)l->overlay_w * (size_t)l->overlay_h * 4;
         if (o->overlay_version != l->overlay_version || !o->overlay) {
-            if (n > pic_n) {
-                free(pic);
-                pic = malloc(n);
-                pic_n = pic ? n : 0;
+            if (n > s_rt.overlay_cap) {
+                free(s_rt.overlay_buf);
+                s_rt.overlay_buf = malloc(n);
+                s_rt.overlay_cap = s_rt.overlay_buf ? n : 0;
             }
-            if (pic) {
-                memcpy(pic, l->overlay, n);
+            if (s_rt.overlay_buf) {
+                memcpy(s_rt.overlay_buf, l->overlay, n);
             }
         }
-        o->overlay = pic;
+        o->overlay = s_rt.overlay_buf;
         o->overlay_w = l->overlay_w;
         o->overlay_h = l->overlay_h;
         o->overlay_version = l->overlay_version;
@@ -541,7 +555,8 @@ void sf_video_present(void)
         return;
     }
     sf_gfx_frame_ready();
-    sf_touch_frame();
+    sf_hud_tick_frame(SDL_GetTicksNS());
+    sf_overlay_frame();
     rt_start();
     if (s_rt.thread) {
         /* the frame before is drawn; this one goes to the render thread */
@@ -550,8 +565,8 @@ void sf_video_present(void)
             sf_fatal("video: %s", s_rt.err);
         }
         rt_copy(sf_gfx_list());
-        s_rt.filter = sf_save_screen_filter();
         SDL_LockMutex(s_rt.lock);
+        s_rt.filter = sf_save_screen_filter();
         s_rt.frame = 1;
         SDL_BroadcastCondition(s_rt.cv);
         SDL_UnlockMutex(s_rt.lock);

@@ -85,6 +85,9 @@ int sf_net_active(void);
 int sf_net_waiting(void);
 int sf_net_resim(void);
 const char *sf_net_status(void);
+int sf_net_rtt_ms(void);
+int sf_net_delay(void);
+int sf_net_rollbacks(void);
 uint64_t sf_afs_identity(void);
 int sf_retail_image_ok(void); /* src/port/retail.c */
 void sf_video_wait_frame(void);
@@ -115,6 +118,7 @@ void sf_display_init(void);
 const char *sf_display_text(int row);
 int sf_display_step(int row, int dir);
 void sf_display_default(void);
+void sf_display_save(void);
 /* The picture's shape in the window: 4/3, 16/9, or 0 when it fills the window. */
 float sf_display_aspect(void);
 
@@ -163,6 +167,7 @@ int sf_keys_get(int i);
 void sf_keys_set(int i, int key);
 void sf_keys_default(void);
 int sf_keys_save(void);
+void sf_input_shutdown(void);
 /* While on, the game sees no pad or key pressed. */
 void sf_input_block(int on);
 /* 1 while SF_REPLAY plays a recording in place of the devices. */
@@ -225,6 +230,10 @@ void sf_sound_state_restore(const void *buf);
 int sf_replay_page(int start, int save);
 void sf_menu_ext_init(void);
 void sf_menu_ext_frame(void);
+void sf_menu_put(int x, int y, const char *s, float sc, int col, int prio);
+void sf_menu_put_centred(int y, const char *s, float sc, int col, int prio);
+int sf_menu_touch_pos(float *mx, float *my);
+int sf_menu_touch_row(const int *row_ys, int count, int row_h, int *held_state);
 /* The frame's queued Xbox button pictures, drawn after its other 2D. */
 void sf_button_images_draw(void);
 

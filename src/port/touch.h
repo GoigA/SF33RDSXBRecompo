@@ -26,7 +26,25 @@ enum {
 #define SF_TOUCH_SCALE_MAX 1.5f
 #define SF_TOUCH_ALPHA_MIN 0.15f
 #define SF_TOUCH_ALPHA_MAX 1.0f
-#define SF_TOUCH_MAX_CTLS 11
+#define SF_TOUCH_MAX_CTLS 16
+
+enum {
+    SF_TOUCH_MODE_AUTO = 0,
+    SF_TOUCH_MODE_ON = 1,
+    SF_TOUCH_MODE_OFF = 2,
+};
+
+enum {
+    SF_TOUCH_MACROS_OFF = 0,
+    SF_TOUCH_MACROS_EX = 1,
+    SF_TOUCH_MACROS_TECH = 2,
+    SF_TOUCH_MACROS_ALL = 3,
+};
+
+typedef struct SfTouchRescue {
+    uint64_t hold_start_ms;
+    int triggered;
+} SfTouchRescue;
 
 enum {
     SF_TOUCH_CTL_DPAD = 0,
@@ -48,17 +66,20 @@ typedef struct SfTouchLayout {
     int h;
     float scale;
     int include_lr;
+    int macros;
     int count;
     SfTouchCtl ctl[SF_TOUCH_MAX_CTLS];
 } SfTouchLayout;
 
-/* Pure layout, clamp, hit-test, and haptic edge helpers (no SDL dependency). */
+/* Pure layout, clamp, hit-test, rescue, and haptic edge helpers (no SDL dependency). */
 float sf_touch_clamp_scale(float scale);
 float sf_touch_clamp_alpha(float alpha);
 void sf_touch_compute_layout(SfTouchLayout *out, int w, int h, float scale, int include_lr);
+void sf_touch_compute_layout_ex(SfTouchLayout *out, int w, int h, float scale, int include_lr, int macros);
 unsigned sf_touch_hit_test(const SfTouchLayout *layout, float x, float y);
 unsigned sf_touch_rising_edge(unsigned prev_held, unsigned now_held);
 int sf_touch_should_haptic(unsigned prev_held, unsigned now_held, int enabled);
+int sf_touch_rescue_tick(SfTouchRescue *r, int finger_count, uint64_t now_ms, uint64_t threshold_ms);
 
 /* What the fingers hold now (TOUCH_*); 0 when the controls are off or hidden. */
 unsigned sf_touch_read(void);
@@ -66,12 +87,32 @@ unsigned sf_touch_read(void);
 /* Once a frame, before it is drawn: the controls' picture into the list. */
 void sf_touch_frame(void);
 
-/* SCREEN ADJUST's TOUCH PAD (on by default on Android, never elsewhere). */
+/* Shared overlay state & drawing into caller-owned half-resolution RGBA buffer. */
+int sf_touch_overlay_state(uint32_t *sig_out);
+void sf_touch_overlay_draw(uint8_t *rgba, int pic_w, int pic_h);
+
+/* SCREEN ADJUST's TOUCH PAD (AUTO on Android by default, never elsewhere). */
+int sf_touch_mode(void);
+void sf_touch_set_mode(int mode);
 int sf_touch_on(void);
 void sf_touch_set_on(int on);
 
 /* Auto-hide when a physical gamepad is connected (SF_TOUCH_AUTOHIDE=0|1, on by default). */
 int sf_touch_auto_hide(void);
 void sf_touch_set_auto_hide(int on);
+
+/* Touch customization settings persisted in config/host.sqlite. */
+float sf_touch_scale(void);
+void sf_touch_set_scale(float scale);
+float sf_touch_alpha(void);
+void sf_touch_set_alpha(float alpha);
+int sf_touch_haptics(void);
+void sf_touch_set_haptics(int on);
+int sf_touch_lr(void);
+void sf_touch_set_lr(int on);
+int sf_touch_macros(void);
+void sf_touch_set_macros(int macros);
+void sf_touch_save_settings(void);
+void sf_touch_reset_defaults(void);
 
 #endif

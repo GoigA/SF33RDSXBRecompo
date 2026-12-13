@@ -148,26 +148,6 @@ static int res_index(void)
     return -1;
 }
 
-/* config/host.sqlite, created on the first save. */
-static int host_db(char *out, size_t n)
-{
-    char base[4096];
-    int wrote;
-    if (sf_exe_dir(base, sizeof base) != 0) {
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config", base);
-    if (wrote < 0 || (size_t)wrote >= n) {
-        return -1;
-    }
-    if (mkdir(out, 0755) != 0 && errno != EEXIST) {
-        fprintf(stderr, "display: %s: %s\n", out, strerror(errno));
-        return -1;
-    }
-    wrote = snprintf(out, n, "%s/config/host.sqlite", base);
-    return wrote < 0 || (size_t)wrote >= n ? -1 : 0;
-}
-
 static int named(const char *v, const char *const *names, int count)
 {
     int i;
@@ -182,12 +162,14 @@ static int named(const char *v, const char *const *names, int count)
 static int save(void)
 {
     char path[4096 + 64];
-    if (host_db(path, sizeof path) != 0) {
+    if (sf_host_db_path(path, sizeof path) != 0) {
         return -1;
     }
 #ifdef __ANDROID__
     char orient[32];
-    snprintf(orient, sizeof orient, "%s%s", k_orient_name[s_portrait], sf_touch_on() ? "" : "-notouch");
+    const char *suffix = sf_touch_mode() == SF_TOUCH_MODE_OFF ? "-notouch" :
+                         sf_touch_mode() == SF_TOUCH_MODE_ON  ? "-touch" : "";
+    snprintf(orient, sizeof orient, "%s%s", k_orient_name[s_portrait], suffix);
     if (sf_store_write_window(path, orient, s_w, s_h, k_aspect_name[s_aspect]) != 0) {
 #else
     if (sf_store_write_window(path, k_mode_name[s_mode], s_w, s_h, k_aspect_name[s_aspect]) != 0) {
@@ -196,6 +178,11 @@ static int save(void)
         return -1;
     }
     return 0;
+}
+
+void sf_display_save(void)
+{
+    save();
 }
 
 /* No window row yet: the built-in 1280x960 4:3 window becomes the file.
@@ -209,7 +196,7 @@ static void load(void)
     int height;
     int r;
     int i;
-    if (host_db(path, sizeof path) != 0) {
+    if (sf_host_db_path(path, sizeof path) != 0) {
         return;
     }
     r = sf_store_read_window(path, mode, sizeof mode, &width, &height, aspect, sizeof aspect);
@@ -222,7 +209,13 @@ static void load(void)
     }
 #ifdef __ANDROID__
     s_portrait = strncmp(mode, "portrait", 8) == 0;
-    sf_touch_set_on(strstr(mode, "-notouch") == NULL);
+    if (strstr(mode, "-notouch") != NULL) {
+        sf_touch_set_mode(SF_TOUCH_MODE_OFF);
+    } else if (strstr(mode, "-touch") != NULL) {
+        sf_touch_set_mode(SF_TOUCH_MODE_ON);
+    } else {
+        sf_touch_set_mode(SF_TOUCH_MODE_AUTO);
+    }
 #endif
     i = named(mode, k_mode_name, MODES);
     if (i >= 0) {
@@ -313,7 +306,9 @@ const char *sf_display_text(int row)
         break;
     case 1:
 #ifdef __ANDROID__
-        snprintf(t, sizeof s_text[0], "%s", sf_touch_on() ? "ON" : "OFF");
+        snprintf(t, sizeof s_text[0], "%s",
+                 sf_touch_mode() == SF_TOUCH_MODE_OFF ? "OFF" :
+                 sf_touch_mode() == SF_TOUCH_MODE_ON  ? "ON" : "AUTO");
         break;
 #endif
         if (s_mode == MODE_BORDERLESS) {
@@ -341,7 +336,7 @@ int sf_display_step(int row, int dir)
         return 1;
     }
     if (row == 1) {
-        sf_touch_set_on(!sf_touch_on()); /* TOUCH PAD */
+        sf_touch_set_mode((sf_touch_mode() + 3 + dir) % 3); /* TOUCH PAD: AUTO / ON / OFF */
         save();
         return 1;
     }
@@ -393,7 +388,7 @@ void sf_display_default(void)
     s_aspect = ASPECT_4_3;
 #ifdef __ANDROID__
     s_portrait = 0;
-    sf_touch_set_on(1);
+    sf_touch_set_mode(SF_TOUCH_MODE_AUTO);
 #endif
     save();
     apply();

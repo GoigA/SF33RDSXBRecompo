@@ -158,7 +158,12 @@ if(NOT ANDROID)
     endif()
     add_test(NAME touch COMMAND test_touch)
 
-    list(APPEND _sf_san_targets test_iso_portable test_history test_net_wire test_relay_wire sf33-relay test_touch)
+    add_executable(test_hud tests/test_hud.c src/port/hud.c)
+    target_include_directories(test_hud PRIVATE src)
+    target_compile_definitions(test_hud PRIVATE SF_HUD_PURE_TEST)
+    add_test(NAME hud COMMAND test_hud)
+
+    list(APPEND _sf_san_targets test_iso_portable test_history test_net_wire test_relay_wire sf33-relay test_touch test_hud)
 endif()
 
 # The POSIX-only tests spawn tools or write POSIX temp paths; Windows and Android leave them out.

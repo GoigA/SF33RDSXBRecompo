@@ -1,6 +1,7 @@
 /* The native entry. The game itself starts in sf_game_init. */
 
 #include "host/compat.h"
+#include "port/hud.h"
 #include "port/jobs.h"
 #include "port/port.h"
 
@@ -529,6 +530,12 @@ int main(int argc, char **argv)
 #ifdef __ANDROID__
                 run_report_mark(0); /* Android may end it there: not a stop */
 #endif
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F3 && !ev.key.repeat) {
+                int mode = sf_hud_cycle();
+                sf_hud_toast(mode == SF_HUD_FPS     ? "PERF HUD: FPS" :
+                             mode == SF_HUD_FPS_NET ? "PERF HUD: FPS + NET" :
+                                                      "PERF HUD: OFF",
+                             1500);
             } else if (ev.type == SDL_EVENT_TEXT_INPUT) {
                 sf_net_page_text(ev.text.text); /* the NETWORK page's address */
             } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
@@ -550,6 +557,8 @@ int main(int argc, char **argv)
     sf_net_quit();
     /* the sound first, so nothing plays on while the window goes */
     sf_sound_shutdown();
+    sf_input_shutdown();
+    sf_hud_shutdown();
     sf_video_shutdown();
     sf_jobs_shutdown();
 #ifdef __ANDROID__

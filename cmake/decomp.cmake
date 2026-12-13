@@ -149,6 +149,7 @@ add_library(sf_port STATIC
     src/port/math.c
     src/port/jobs.c
     src/port/touch.c
+    src/port/hud.c
     src/port/retail.c
     src/port/sync.c
     src/port/sound.c

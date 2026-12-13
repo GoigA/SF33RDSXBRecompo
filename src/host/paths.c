@@ -1,9 +1,11 @@
 #include "host/paths.h"
+#include "host/compat.h"
 
 #include "common.h"
 
 #include <SDL3/SDL.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -33,6 +35,25 @@ int sf_exe_dir(char *out, size_t n)
         out[--len] = 0;
     }
     return 0;
+}
+
+int sf_host_db_path(char *out, size_t n)
+{
+    char base[4096];
+    int wrote;
+    if (sf_exe_dir(base, sizeof base) != 0) {
+        return -1;
+    }
+    wrote = snprintf(out, n, "%s/config", base);
+    if (wrote < 0 || (size_t)wrote >= n) {
+        return -1;
+    }
+    if (mkdir(out, 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "paths: %s: %s\n", out, strerror(errno));
+        return -1;
+    }
+    wrote = snprintf(out, n, "%s/config/host.sqlite", base);
+    return wrote < 0 || (size_t)wrote >= n ? -1 : 0;
 }
 
 int sf_find_shader_tool(const char *start_dir, char *out, size_t n)
