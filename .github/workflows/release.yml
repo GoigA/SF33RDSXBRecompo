@@ -181,10 +181,44 @@ jobs:
             echo "ORG_GRADLE_PROJECT_versionCode=$CODE" >> "$GITHUB_ENV"
           fi
 
+      - name: Configure Android release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            SIGN_DIR="$RUNNER_TEMP/sf33-signing"
+            mkdir -p "$SIGN_DIR"
+            chmod 700 "$SIGN_DIR"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$SIGN_DIR/release.jks"
+            chmod 600 "$SIGN_DIR/release.jks"
+            printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$SIGN_DIR/release.jks" "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > "$SIGN_DIR/signing.properties"
+            chmod 600 "$SIGN_DIR/signing.properties"
+            echo "SF_ANDROID_SIGNING=$SIGN_DIR/signing.properties" >> "$GITHUB_ENV"
+            echo "Configured release keystore for alias $KEY_ALIAS"
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret configured; falling back to debug key"
+          fi
+
       - name: Build Android APK
+        env:
+          HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && '1' || '0' }}
         run: |
           SF_DECOMP_DIR="$PWD/3s-decomp-ogxb" SF33RDSXBRecompo/android/build.sh release
           cp SF33RDSXBRecompo/android/app/build/outputs/apk/release/*.apk sf33rdsxb-android-arm64.apk
+          CERT_INFO=$(keytool -printcert -jarfile sf33rdsxb-android-arm64.apk)
+          echo "$CERT_INFO" | grep -E "Owner:|SHA256:"
+          if [ "$HAS_KEYSTORE" = "1" ] && echo "$CERT_INFO" | grep -q "CN=Android Debug"; then
+            echo "ERROR: APK was signed with debug key despite ANDROID_KEYSTORE_BASE64 being set"
+            exit 1
+          fi
+
+      - name: Clean up Android signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/sf33-signing"
 
       - uses: actions/upload-artifact@v4
         with:

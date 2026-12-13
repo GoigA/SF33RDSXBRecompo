@@ -23,6 +23,7 @@
 
 static SDL_Window *s_window;
 static SfRenderer *s_renderer;
+static int s_video_paused;
 
 /* The same picture as the Windows exe and the Android launcher. */
 static void set_window_icon(void)
@@ -369,8 +370,23 @@ void sf_video_present_canvas(const SfCanvas *canvas)
     char err[256];
     CanvasCall c;
     (void)err;
+    if (s_video_paused) {
+        return;
+    }
     c.canvas = canvas;
     rt_call(call_canvas, &c);
+}
+
+void sf_video_pause(int pause)
+{
+    if (pause) {
+        if (s_rt.thread) {
+            rt_idle();
+        }
+        s_video_paused = 1;
+    } else {
+        s_video_paused = 0;
+    }
 }
 
 SDL_Window *sf_video_window(void)
@@ -515,6 +531,11 @@ void sf_video_present(void)
     if (sf_sync_testing() && frame % 30 != 0) {
         /* a sync test: at full speed, a frame in 30 shown */
         frame++;
+        sf_gfx_frame_ready();
+        sf_gfx_frame_done();
+        return;
+    }
+    if (s_video_paused) {
         sf_gfx_frame_ready();
         sf_gfx_frame_done();
         return;

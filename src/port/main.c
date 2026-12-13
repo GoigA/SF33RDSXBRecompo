@@ -519,8 +519,12 @@ int main(int argc, char **argv)
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_TERMINATING) {
+#ifdef __ANDROID__
+                run_report_mark(0);
+#endif
                 sf_port_quit();
             } else if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+                sf_video_pause(1);
                 sf_sound_pause(1); /* Android: SDL holds this thread until the app is back */
 #ifdef __ANDROID__
                 run_report_mark(0); /* Android may end it there: not a stop */
@@ -528,6 +532,7 @@ int main(int argc, char **argv)
             } else if (ev.type == SDL_EVENT_TEXT_INPUT) {
                 sf_net_page_text(ev.text.text); /* the NETWORK page's address */
             } else if (ev.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+                sf_video_pause(0);
                 sf_sound_pause(0);
 #ifdef __ANDROID__
                 run_report_mark(1);

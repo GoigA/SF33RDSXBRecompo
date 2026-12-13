@@ -58,6 +58,12 @@ static void destroy_swapchain(SfRenderer *r)
     }
 }
 
+static int is_surface_transient_err(VkResult vr)
+{
+    return vr == VK_ERROR_SURFACE_LOST_KHR || vr == VK_ERROR_OUT_OF_DATE_KHR ||
+           vr == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
+}
+
 static int make_swapchain(SfRenderer *r, char *err, size_t err_n)
 {
     VkSurfaceCapabilitiesKHR caps;
@@ -73,15 +79,26 @@ static int make_swapchain(SfRenderer *r, char *err, size_t err_n)
     uint32_t count;
     uint32_t i;
     VkImageViewCreateInfo view_info;
+    VkResult cr;
     int w = 0;
     int h = 0;
 
-    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &caps) != VK_SUCCESS) {
+    cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &caps);
+    if (is_surface_transient_err(cr)) {
+        return 1;
+    }
+    if (cr != VK_SUCCESS) {
         sf_set_err(err, err_n, "Vulkan surface caps failed");
         return -1;
     }
-    vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical, r->surface, &format_count, NULL);
-    if (format_count == 0) {
+    if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
+        return 1;
+    }
+    cr = vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical, r->surface, &format_count, NULL);
+    if (is_surface_transient_err(cr)) {
+        return 1;
+    }
+    if (cr != VK_SUCCESS || format_count == 0) {
         sf_set_err(err, err_n, "Vulkan surface has no formats");
         return -1;
     }
@@ -185,7 +202,11 @@ static int make_swapchain(SfRenderer *r, char *err, size_t err_n)
     info.compositeAlpha = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR : VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     info.presentMode = mode;
     info.clipped = VK_TRUE;
-    if (vkCreateSwapchainKHR(r->device, &info, NULL, &r->swapchain) != VK_SUCCESS) {
+    cr = vkCreateSwapchainKHR(r->device, &info, NULL, &r->swapchain);
+    if (cr == VK_ERROR_SURFACE_LOST_KHR || cr == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+        return 1;
+    }
+    if (cr != VK_SUCCESS) {
         /* the size the surface allows, as it gives it, and the transform it
          * has: a driver that does not take the size turned a quarter */
         VkResult vr;
@@ -207,6 +228,9 @@ static int make_swapchain(SfRenderer *r, char *err, size_t err_n)
         vr = vkCreateSwapchainKHR(r->device, &info, NULL, &r->swapchain);
         fprintf(stderr, "video: Vulkan swapchain again at %ux%u, transform %u: %d\n", extent.width, extent.height,
                 (unsigned)caps.currentTransform, (int)vr);
+        if (is_surface_transient_err(vr)) {
+            return 1;
+        }
         if (vr != VK_SUCCESS) {
             sf_set_err(err, err_n, "Vulkan swapchain failed (%d)", (int)vr);
             return -1;
@@ -273,22 +297,54 @@ static int make_swapchain(SfRenderer *r, char *err, size_t err_n)
 static int renew_surface(SfRenderer *r, char *err, size_t err_n)
 {
     VkBool32 ok = VK_FALSE;
+    VkResult sr;
+    int rc;
     vkDeviceWaitIdle(r->device);
     destroy_swapchain(r);
     if (r->surface) {
-        vkDestroySurfaceKHR(r->instance, r->surface, NULL);
+        SDL_Vulkan_DestroySurface(r->instance, r->surface, NULL);
         r->surface = VK_NULL_HANDLE;
     }
     if (!SDL_Vulkan_CreateSurface(r->window, r->instance, NULL, &r->surface)) {
         r->surface = VK_NULL_HANDLE;
         return 0;
     }
-    vkGetPhysicalDeviceSurfaceSupportKHR(r->physical, r->family, r->surface, &ok);
-    if (!ok) {
+    sr = vkGetPhysicalDeviceSurfaceSupportKHR(r->physical, r->family, r->surface, &ok);
+    if (is_surface_transient_err(sr)) {
+        SDL_Vulkan_DestroySurface(r->instance, r->surface, NULL);
+        r->surface = VK_NULL_HANDLE;
+        return 0;
+    }
+    if (sr != VK_SUCCESS || !ok) {
         sf_set_err(err, err_n, "the new Vulkan surface cannot be presented to");
         return -1;
     }
-    return make_swapchain(r, err, err_n);
+    rc = make_swapchain(r, err, err_n);
+    if (rc > 0) {
+        destroy_swapchain(r);
+        SDL_Vulkan_DestroySurface(r->instance, r->surface, NULL);
+        r->surface = VK_NULL_HANDLE;
+        if (err && err_n) {
+            err[0] = 0;
+        }
+        return 0;
+    }
+    return rc;
+}
+
+static int remake_swapchain(SfRenderer *r, char *err, size_t err_n)
+{
+    int rc;
+    vkDeviceWaitIdle(r->device);
+    destroy_swapchain(r);
+    if (!r->surface) {
+        return renew_surface(r, err, err_n);
+    }
+    rc = make_swapchain(r, err, err_n);
+    if (rc > 0) {
+        return renew_surface(r, err, err_n);
+    }
+    return rc;
 }
 
 static VkShaderModule make_shader(VkDevice device, const uint32_t *code, size_t size)
@@ -638,6 +694,9 @@ int sf_vk_create(SfRenderer **out, SDL_Window *window, char *err, size_t err_n)
         return -1;
     }
     if (make_swapchain(r, err, err_n) != 0) {
+        if (!err[0]) {
+            sf_set_err(err, err_n, "Vulkan surface not ready");
+        }
         sf_vk_destroy(r);
         return -1;
     }
@@ -1032,15 +1091,19 @@ int sf_vk_present(SfRenderer *r, const SfCanvas *canvas, char *err, size_t err_n
     /* the phone's surface changes size or turn (back from another app, the
      * orientation set): the swapchain is made again for it, as often as it
      * takes, before an image is taken */
-    if (r->swapchain) {
+    if (r->swapchain && r->surface) {
         VkSurfaceCapabilitiesKHR now;
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &now) == VK_SUCCESS &&
-            (now.currentExtent.width != r->built_extent.width || now.currentExtent.height != r->built_extent.height ||
-             now.currentTransform != r->built_transform)) {
-            vkDeviceWaitIdle(r->device);
-            destroy_swapchain(r);
+        VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &now);
+        if (cr == VK_ERROR_SURFACE_LOST_KHR) {
+            if (renew_surface(r, err, err_n) != 0) {
+                return -1;
+            }
+        } else if (cr == VK_SUCCESS &&
+                   (now.currentExtent.width != r->built_extent.width ||
+                    now.currentExtent.height != r->built_extent.height ||
+                    now.currentTransform != r->built_transform)) {
             r->suboptimal = 0;
-            if (make_swapchain(r, err, err_n) != 0) {
+            if (remake_swapchain(r, err, err_n) != 0) {
                 return -1;
             }
         }
@@ -1057,12 +1120,7 @@ int sf_vk_present(SfRenderer *r, const SfCanvas *canvas, char *err, size_t err_n
         return renew_surface(r, err, err_n);
     }
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
-        vkDeviceWaitIdle(r->device);
-        destroy_swapchain(r);
-        if (make_swapchain(r, err, err_n) != 0) {
-            return -1;
-        }
-        return 0;
+        return remake_swapchain(r, err, err_n);
     }
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
         sf_set_err(err, err_n, "Vulkan acquire failed (%d)", (int)ar);
@@ -1113,12 +1171,7 @@ int sf_vk_present(SfRenderer *r, const SfCanvas *canvas, char *err, size_t err_n
         r->suboptimal = 0;
     }
     if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
-        vkDeviceWaitIdle(r->device);
-        destroy_swapchain(r);
-        if (make_swapchain(r, err, err_n) != 0) {
-            return -1;
-        }
-        return 0;
+        return remake_swapchain(r, err, err_n);
     }
     if (ar != VK_SUCCESS) {
         sf_set_err(err, err_n, "Vulkan present failed (%d)", (int)ar);
@@ -1283,19 +1336,15 @@ int sf_vk_present_list(SfRenderer *r, const SfDrawList *list, char *err, size_t 
         sf_set_err(err, err_n, "Vulkan fence wait failed");
         return -1;
     }
-    if (render_scale(r) != sf_scene_scale(r->scene) && r->swapchain) {
-        fprintf(stderr, "video: window %ux%u, the game drawn at %dx%d\n", r->extent.width, r->extent.height,
-                640 * render_scale(r), 480 * render_scale(r));
-    }
-    if (sf_scene_set_scale(r->scene, render_scale(r), err, err_n) != 0) {
-        return -1;
-    }
-    if (sf_scene_prepare(r->scene, list, err, err_n) != 0) {
-        return -1;
-    }
-    if (!r->swapchain) {
+    if (!r->window) {
         /* headless: the screen is drawn, read back when asked, not shown */
         VkCommandBufferBeginInfo begin;
+        if (sf_scene_set_scale(r->scene, render_scale(r), err, err_n) != 0) {
+            return -1;
+        }
+        if (sf_scene_prepare(r->scene, list, err, err_n) != 0) {
+            return -1;
+        }
         vkResetFences(r->device, 1, &r->fence);
         vkResetCommandBuffer(r->cmd, 0);
         memset(&begin, 0, sizeof begin);
@@ -1329,9 +1378,7 @@ int sf_vk_present_list(SfRenderer *r, const SfDrawList *list, char *err, size_t 
             r->sized_w = w;
             r->sized_h = h;
             if ((uint32_t)w != r->extent.width || (uint32_t)h != r->extent.height) {
-                vkDeviceWaitIdle(r->device);
-                destroy_swapchain(r);
-                if (make_swapchain(r, err, err_n) != 0) {
+                if (remake_swapchain(r, err, err_n) != 0) {
                     return -1;
                 }
             }
@@ -1341,15 +1388,19 @@ int sf_vk_present_list(SfRenderer *r, const SfDrawList *list, char *err, size_t 
     /* the phone's surface changes size or turn (back from another app, the
      * orientation set): the swapchain is made again for it, as often as it
      * takes, before an image is taken */
-    if (r->swapchain) {
+    if (r->swapchain && r->surface) {
         VkSurfaceCapabilitiesKHR now;
-        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &now) == VK_SUCCESS &&
-            (now.currentExtent.width != r->built_extent.width || now.currentExtent.height != r->built_extent.height ||
-             now.currentTransform != r->built_transform)) {
-            vkDeviceWaitIdle(r->device);
-            destroy_swapchain(r);
+        VkResult cr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical, r->surface, &now);
+        if (cr == VK_ERROR_SURFACE_LOST_KHR) {
+            if (renew_surface(r, err, err_n) != 0) {
+                return -1;
+            }
+        } else if (cr == VK_SUCCESS &&
+                   (now.currentExtent.width != r->built_extent.width ||
+                    now.currentExtent.height != r->built_extent.height ||
+                    now.currentTransform != r->built_transform)) {
             r->suboptimal = 0;
-            if (make_swapchain(r, err, err_n) != 0) {
+            if (remake_swapchain(r, err, err_n) != 0) {
                 return -1;
             }
         }
@@ -1361,14 +1412,22 @@ int sf_vk_present_list(SfRenderer *r, const SfDrawList *list, char *err, size_t 
     if (!r->swapchain) {
         return 0; /* no window to draw in (the app is in the background) */
     }
+    if (render_scale(r) != sf_scene_scale(r->scene)) {
+        fprintf(stderr, "video: window %ux%u, the game drawn at %dx%d\n", r->extent.width, r->extent.height,
+                640 * render_scale(r), 480 * render_scale(r));
+    }
+    if (sf_scene_set_scale(r->scene, render_scale(r), err, err_n) != 0) {
+        return -1;
+    }
+    if (sf_scene_prepare(r->scene, list, err, err_n) != 0) {
+        return -1;
+    }
     ar = vkAcquireNextImageKHR(r->device, r->swapchain, UINT64_MAX, r->image_ok, VK_NULL_HANDLE, &image_index);
     if (ar == VK_ERROR_SURFACE_LOST_KHR) {
         return renew_surface(r, err, err_n);
     }
     if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
-        vkDeviceWaitIdle(r->device);
-        destroy_swapchain(r);
-        return make_swapchain(r, err, err_n);
+        return remake_swapchain(r, err, err_n);
     }
     if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) {
         sf_set_err(err, err_n, "Vulkan acquire failed (%d)", (int)ar);
@@ -1416,9 +1475,7 @@ int sf_vk_present_list(SfRenderer *r, const SfDrawList *list, char *err, size_t 
         r->suboptimal = 0;
     }
     if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
-        vkDeviceWaitIdle(r->device);
-        destroy_swapchain(r);
-        return make_swapchain(r, err, err_n);
+        return remake_swapchain(r, err, err_n);
     }
     if (ar != VK_SUCCESS) {
         sf_set_err(err, err_n, "Vulkan present failed (%d)", (int)ar);

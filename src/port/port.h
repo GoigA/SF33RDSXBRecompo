@@ -95,6 +95,7 @@ void sf_arena_free(void *p);
 void sf_video_init(int w, int h);
 void sf_video_set_offset(int x, int y);
 void sf_video_present(void);
+void sf_video_pause(int pause);
 /* The game's window (NULL when headless), and the shape its screen is
  * shown in (width over height; 0 fills the window). */
 struct SDL_Window *sf_video_window(void);
