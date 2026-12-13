@@ -117,7 +117,7 @@ int sf_language_ask_accept(void)
     if (s_ask < 0 || s_restart) {
         return s_restart ? 0 : -1;
     }
-    if (host_db(path, sizeof path) != 0 ||
+    if (sf_host_db_path(path, sizeof path) != 0 ||
         sf_store_write_setting(path, "language", s_ask ? "japanese" : "english") != 0) {
         return -1;
     }
