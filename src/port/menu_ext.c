@@ -32,6 +32,7 @@
 extern const s8 *Menu_Letter_Data[2][71]; /* 67 to 69: the window rows, 70 LANGUAGE */
 extern struct _TASK task[11];
 extern MPP mpp_w;
+extern u16 PLsw[2][2];
 extern u8 No_Trans;
 extern const s16 Fade_Pos_tbl[8];
 extern f32 PrioBase[];
