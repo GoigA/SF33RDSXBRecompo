@@ -1,0 +1,147 @@
+name: Update Online Stats Badges
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-badges:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch current stats and update online-stats branch
+        env:
+          RELAY_URL: http://sf33rdsxb.duckdns.org:33135/stats.json
+          REPO_URL: https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          PREV=$(mktemp -d)
+          trap 'rm -rf "$WORK" "$PREV"' EXIT
+
+          if git ls-remote --exit-code --heads "$REPO_URL" online-stats >/dev/null 2>&1; then
+            git clone --depth 1 --branch online-stats "$REPO_URL" "$PREV"
+          fi
+
+          if curl -fsS --max-time 10 "$RELAY_URL" -o "$WORK/raw.json"; then
+            ONLINE=1
+          else
+            ONLINE=0
+          fi
+
+          CHANGED=$(python3 - "$WORK" "$PREV" "$ONLINE" <<'PY'
+          import json
+          import os
+          import sys
+
+          work, prev, online = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+
+          def read_json(path):
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      return json.load(f)
+              except Exception:
+                  return None
+
+          def write_json(path, obj):
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(obj, f, separators=(",", ":"))
+                  f.write("\n")
+
+          prev_players = read_json(os.path.join(prev, "badge-players.json"))
+          prev_matches = read_json(os.path.join(prev, "badge-matches.json"))
+          prev_relay = read_json(os.path.join(prev, "badge-relay.json"))
+          prev_stats = read_json(os.path.join(prev, "stats.json"))
+
+          if online:
+              stats = read_json(os.path.join(work, "raw.json")) or {}
+              played_p = int(stats.get("unique_match_players", 0))
+              lobby_p = int(stats.get("unique_online_players", 0))
+              matches = int(stats.get("total_matches_paired", 0))
+              active_m = int(stats.get("active_paired_matches", 0))
+              waiting_r = int(stats.get("active_waiting_rooms", 0))
+
+              players_badge = {
+                  "schemaVersion": 1,
+                  "label": "online players",
+                  "message": f"{played_p} played | {lobby_p} lobby",
+                  "color": "brightgreen",
+                  "cacheSeconds": 300,
+              }
+              matches_badge = {
+                  "schemaVersion": 1,
+                  "label": "online matches",
+                  "message": f"{matches} played",
+                  "color": "blue",
+                  "cacheSeconds": 300,
+              }
+              if active_m > 0:
+                  relay_msg = f"online ({active_m} live)"
+              elif waiting_r > 0:
+                  relay_msg = f"online ({waiting_r} waiting)"
+              else:
+                  relay_msg = "online"
+              relay_badge = {
+                  "schemaVersion": 1,
+                  "label": "relay server",
+                  "message": relay_msg,
+                  "color": "brightgreen",
+                  "cacheSeconds": 300,
+              }
+              stats_out = stats
+          else:
+              players_badge = prev_players or {
+                  "schemaVersion": 1,
+                  "label": "online players",
+                  "message": "0 played | 0 lobby",
+                  "color": "lightgrey",
+                  "cacheSeconds": 300,
+              }
+              matches_badge = prev_matches or {
+                  "schemaVersion": 1,
+                  "label": "online matches",
+                  "message": "0 played",
+                  "color": "lightgrey",
+                  "cacheSeconds": 300,
+              }
+              relay_badge = {
+                  "schemaVersion": 1,
+                  "label": "relay server",
+                  "message": "maintenance",
+                  "color": "orange",
+                  "cacheSeconds": 300,
+              }
+              stats_out = prev_stats or {}
+
+          write_json(os.path.join(work, "badge-players.json"), players_badge)
+          write_json(os.path.join(work, "badge-matches.json"), matches_badge)
+          write_json(os.path.join(work, "badge-relay.json"), relay_badge)
+          write_json(os.path.join(work, "stats.json"), stats_out)
+
+          changed = (
+              players_badge != prev_players
+              or matches_badge != prev_matches
+              or relay_badge != prev_relay
+          )
+          print("1" if changed else "0")
+          PY
+          )
+
+          if [ "$CHANGED" != "1" ]; then
+            echo "No badge changes detected."
+            exit 0
+          fi
+
+          REPO=$(mktemp -d)
+          trap 'rm -rf "$WORK" "$PREV" "$REPO"' EXIT
+          cp "$WORK/badge-players.json" "$WORK/badge-matches.json" "$WORK/badge-relay.json" "$WORK/stats.json" "$REPO/"
+          cd "$REPO"
+          git init -b online-stats
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add badge-players.json badge-matches.json badge-relay.json stats.json
+          git commit -m "chore: update online stats badges"
+          git push --force "$REPO_URL" HEAD:online-stats

@@ -6,11 +6,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 DynamicUser=yes
+StateDirectory=sf33-relay
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ExecStart=/usr/local/bin/sf33-relay -p 33135
+ExecStart=/usr/local/bin/sf33-relay -p 33135 --http-port 33135 --stats-file /var/lib/sf33-relay/stats.dat
 Restart=always
 RestartSec=3
 

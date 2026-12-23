@@ -14,5 +14,6 @@ RUN gcc -O2 -std=c11 -Wall -Wextra -Werror -static \
 
 FROM scratch
 COPY --from=builder /sf33-relay /sf33-relay
-EXPOSE 33135/udp
+EXPOSE 33135/udp 33135/tcp
 ENTRYPOINT ["/sf33-relay"]
+CMD ["-p", "33135", "--http-port", "33135"]

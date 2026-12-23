@@ -53,6 +53,15 @@ docker compose up -d
 3. Point a dynamic DNS hostname (such as DuckDNS or Cloudflare DDNS) to your home address so players enter a short hostname instead of a changing IP.
 4. Note for home CGNAT connections: if your ISP places home IPv4 behind CGNAT and provides public IPv6, `sf33-relay` listens dual-stack on `::` by default so IPv6 clients (including most 5G mobile networks) reach it directly.
 
+## Online Stats & Dashboard
+
+`sf33-relay` tracks anonymized player and match counters without storing raw IP addresses:
+
+- `-s, --stats-file <path>` (or `SF33_RELAY_STATS_FILE`): persists counters and salted player hashes in a binary file (flushed at most once per minute when dirty and on shutdown).
+- `-H, --http-port <port>` (or `SF33_RELAY_HTTP_PORT`): serves a read-only HTML status page at `/`, JSON metrics at `/stats.json`, and a plain health check at `/healthz`.
+
+The `systemd` unit enables both automatically on port `33135/tcp` and stores state in `/var/lib/sf33-relay/stats.dat`. On the Raspberry Pi, run `sf33-stats` to print a summary in the terminal.
+
 ## Client Setup
 
 1. Open `NETWORK -> SERVER` in `SF33RDSXBRecompo` and enter your hostname or IP (for example `myroom.duckdns.org` or `myroom.duckdns.org:33135`).

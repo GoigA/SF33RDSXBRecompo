@@ -30,11 +30,16 @@ else
     exit 1
 fi
 
+if [ -f "$SCRIPT_DIR/sf33-stats.sh" ]; then
+    install -m 0755 "$SCRIPT_DIR/sf33-stats.sh" /usr/local/bin/sf33-stats
+fi
+
 install -m 0644 "$SCRIPT_DIR/sf33-relay.service" /etc/systemd/system/sf33-relay.service
 if [ "$PORT" != "33135" ]; then
-    sed -i "s/-p 33135/-p ${PORT}/" /etc/systemd/system/sf33-relay.service
+    sed -i "s/-p 33135/-p ${PORT}/g; s/--http-port 33135/--http-port ${PORT}/g" /etc/systemd/system/sf33-relay.service
 fi
 
 systemctl daemon-reload
-systemctl enable --now sf33-relay.service
+systemctl enable sf33-relay.service
+systemctl restart sf33-relay.service
 systemctl status sf33-relay.service --no-pager

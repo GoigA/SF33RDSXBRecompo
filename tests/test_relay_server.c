@@ -92,10 +92,71 @@ static int recv_relay(int s, SfRelayPacket *out, uint8_t raw[RELAY_PACKET_MAX])
     return sf_relay_wire_decode(raw, (size_t)n, out) == RELAY_WIRE_OK ? 0 : -1;
 }
 
+static int pick_free_tcp_port(void)
+{
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    socklen_t n = sizeof a;
+    int port = 39136;
+    if (s < 0) {
+        return port;
+    }
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = 0;
+    if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 && getsockname(s, (struct sockaddr *)&a, &n) == 0) {
+        port = ntohs(a.sin_port);
+    }
+    close(s);
+    return port;
+}
+
+static int http_get_stats(int port, char *out, size_t cap)
+{
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    struct timeval tv;
+    static const char k_req[] = "GET /stats.json HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    size_t got = 0;
+    if (s < 0) {
+        return -1;
+    }
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) {
+        close(s);
+        return -1;
+    }
+    if (send(s, k_req, sizeof(k_req) - 1, 0) <= 0) {
+        close(s);
+        return -1;
+    }
+    while (got + 1 < cap) {
+        ssize_t n = recv(s, out + got, cap - 1 - got, 0);
+        if (n <= 0) {
+            break;
+        }
+        got += (size_t)n;
+    }
+    out[got] = '\0';
+    close(s);
+    return got > 0 ? 0 : -1;
+}
+
 int main(void)
 {
     int port = pick_free_udp_port();
+    int http_port = pick_free_tcp_port();
     char port_str[16];
+    char http_str[16];
+    char stats_path[128];
+    char http_buf[4096];
     pid_t pid;
     struct sockaddr_in srv;
     int s_host = -1;
@@ -112,13 +173,17 @@ int main(void)
     int status = 0;
 
     snprintf(port_str, sizeof port_str, "%d", port);
+    snprintf(http_str, sizeof http_str, "%d", http_port);
+    snprintf(stats_path, sizeof stats_path, "/tmp/sf33_test_stats_%ld.dat", (long)getpid());
+    unlink(stats_path);
     pid = fork();
     if (pid < 0) {
         fprintf(stderr, "fork failed\n");
         return 1;
     }
     if (pid == 0) {
-        execl(SF_RELAY_BIN, SF_RELAY_BIN, "-b", "127.0.0.1", "-p", port_str, "-q", (char *)NULL);
+        execl(SF_RELAY_BIN, SF_RELAY_BIN, "-b", "127.0.0.1", "-p", port_str, "-H", http_str, "-s", stats_path, "-q",
+              (char *)NULL);
         _exit(127);
     }
 
@@ -233,9 +298,24 @@ int main(void)
     expect(recv_relay(s_guest, &rep, raw) == 0 && rep.type == RL_LIST_RESP && rep.u.list_resp.count == 0,
            "room removed after RL_LEAVE");
 
+    expect(http_get_stats(http_port, http_buf, sizeof http_buf) == 0, "http GET /stats.json");
+    expect(strstr(http_buf, "200 OK") != NULL, "stats endpoint returns 200 OK");
+    expect(strstr(http_buf, "\"total_rooms_opened\": 1") != NULL, "stats counts opened room");
+    expect(strstr(http_buf, "\"total_matches_paired\": 1") != NULL, "stats counts paired match");
+    expect(strstr(http_buf, "\"total_relayed_matches\": 1") != NULL, "stats counts relayed match");
+    expect(strstr(http_buf, "\"unique_match_players\": 1") != NULL, "stats counts unique match player IP");
+
     close(s_host);
     close(s_guest);
     kill(pid, SIGTERM);
     waitpid(pid, &status, 0);
+    {
+        FILE *sf = fopen(stats_path, "rb");
+        expect(sf != NULL, "stats file persisted on shutdown");
+        if (sf) {
+            fclose(sf);
+        }
+        unlink(stats_path);
+    }
     return s_fail ? 1 : 0;
 }

@@ -1,5 +1,11 @@
 # SF33RDSXBRecompo
 
+[![Latest Release](https://img.shields.io/github/v/release/GoigA/SF33RDSXBRecompo?label=release)](https://github.com/GoigA/SF33RDSXBRecompo/releases/latest)
+[![Total Downloads](https://img.shields.io/github/downloads/GoigA/SF33RDSXBRecompo/total?label=downloads)](https://github.com/GoigA/SF33RDSXBRecompo/releases)
+[![Online Players](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FGoigA%2FSF33RDSXBRecompo%2Fonline-stats%2Fbadge-players.json)](http://sf33rdsxb.duckdns.org:33135/)
+[![Online Matches](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FGoigA%2FSF33RDSXBRecompo%2Fonline-stats%2Fbadge-matches.json)](http://sf33rdsxb.duckdns.org:33135/)
+[![Relay Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FGoigA%2FSF33RDSXBRecompo%2Fonline-stats%2Fbadge-relay.json)](http://sf33rdsxb.duckdns.org:33135/)
+
 Native port of Street Fighter III: 3rd Strike, built from the Xbox version, for Linux and Windows (x86-64) and Android (arm64).
 
 This repository is a continued community fork at [GoigA/SF33RDSXBRecompo](https://github.com/GoigA/SF33RDSXBRecompo), based on Anthony Maniatopoulos's original [Manya3084/SF33RDSXBRecompo](https://github.com/Manya3084/SF33RDSXBRecompo) and [3s-decomp-ogxb](https://github.com/Manya3084/3s-decomp-ogxb).
@@ -12,7 +18,8 @@ What this fork adds on top of upstream v1.21:
 - Runtime OS page size detection in `src/port/history.c` for Android 15/16 devices with 16 KB pages
 - Customizable Android touch controls with L/R triggers, gamepad auto-hide, scaling, opacity, and haptics
 - Dual-stack IPv6 netplay (`IPV6_V6ONLY=0`) with strict UDP packet validation and `PK_HELLO` rate limiting
-- Online relay server (`sf33-relay`) with 4-character room codes, online lobby browser, UDP hole punching, and Raspberry Pi 3B deployment ([server/README.md](server/README.md))
+- Online relay server (`sf33-relay`) with 4-character room codes, online lobby browser, UDP hole punching, persistent anonymized player/match stats dashboard (`/`, `/stats.json`), and Raspberry Pi 3B deployment ([server/README.md](server/README.md))
+- In-game `PORT SETTINGS` menu, `PERF HUD` (FPS and netplay RTT/delay/rollback overlay, `F3` shortcut), offline input history, Android touch rescue gesture (3-finger hold), and touch macros (`3P`/`3K`/`TH`/`OH`)
 - Automated Linux, Windows, Android, and `sf33-relay` release builds plus PR CI with ASan/UBSan and libFuzzer harnesses
 
 ![The title screen](docs/images/title.png)
